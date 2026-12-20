@@ -151,6 +151,10 @@ public sealed class JellyClientPayload
 
     [JsonPropertyName("content")]
     public string? Content { get; set; }
+
+    // 모드 3 (서바이벌) 이벤트 필드
+    [JsonPropertyName("jellyId")]
+    public string? JellyId { get; set; }
 }
 
 /// <summary>
@@ -335,9 +339,113 @@ public sealed class JellyServerMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Stars { get; set; }
 
+    // 모드 3 (서바이벌) & 모드 4 (색채우기) 상태/이벤트 필드
+    [JsonPropertyName("survival")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SurvivalStateDto? Survival { get; set; }
+
+    [JsonPropertyName("colorPaint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ColorPaintStateDto? ColorPaint { get; set; }
+
+    [JsonPropertyName("jellyId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? JellyId { get; set; }
+
+    [JsonPropertyName("scaleLevel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ScaleLevel { get; set; }
+
+    [JsonPropertyName("scale")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? Scale { get; set; }
+
+    [JsonPropertyName("r")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? R { get; set; }
+
+    [JsonPropertyName("g")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? G { get; set; }
+
+    [JsonPropertyName("b")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? B { get; set; }
+
+    [JsonPropertyName("winnerId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WinnerId { get; set; }
+
+    [JsonPropertyName("winnerName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WinnerName { get; set; }
+
     [JsonPropertyName("timestamp")]
     public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
 }
+
+public sealed record SurvivalTileState(
+    [property: JsonPropertyName("id")] int Id,
+    [property: JsonPropertyName("col")] int Col,
+    [property: JsonPropertyName("row")] int Row,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("z")] float Z,
+    [property: JsonPropertyName("state")] string State, // normal | blinking | gone
+    [property: JsonPropertyName("stateChangedAtMs")] long StateChangedAtMs,
+    [property: JsonPropertyName("stateEndsAtMs")] long StateEndsAtMs);
+
+public sealed record SurvivalJellyState(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("tileId")] int TileId,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("z")] float Z,
+    [property: JsonPropertyName("r")] int R,
+    [property: JsonPropertyName("g")] int G,
+    [property: JsonPropertyName("b")] int B,
+    [property: JsonPropertyName("falling")] bool Falling,
+    [property: JsonPropertyName("fallenAtMs")] long FallenAtMs);
+
+public sealed record SurvivalStateDto(
+    [property: JsonPropertyName("cols")] int Cols,
+    [property: JsonPropertyName("rows")] int Rows,
+    [property: JsonPropertyName("tileSize")] float TileSize,
+    [property: JsonPropertyName("tileGap")] float TileGap,
+    [property: JsonPropertyName("floorY")] float FloorY,
+    [property: JsonPropertyName("cycle")] int Cycle,
+    [property: JsonPropertyName("speedTier")] int SpeedTier,
+    [property: JsonPropertyName("safeIntervalMs")] int SafeIntervalMs,
+    [property: JsonPropertyName("blinkDurationMs")] int BlinkDurationMs,
+    [property: JsonPropertyName("goneDurationMs")] int GoneDurationMs,
+    [property: JsonPropertyName("nextWaveAtMs")] long NextWaveAtMs,
+    [property: JsonPropertyName("aliveCount")] int AliveCount,
+    [property: JsonPropertyName("tiles")] IReadOnlyList<SurvivalTileState> Tiles,
+    [property: JsonPropertyName("jellies")] IReadOnlyList<SurvivalJellyState> Jellies);
+
+public sealed record PaintJellyState(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("x")] float X,
+    [property: JsonPropertyName("y")] float Y,
+    [property: JsonPropertyName("z")] float Z,
+    [property: JsonPropertyName("ownerId")] string? OwnerId,
+    [property: JsonPropertyName("r")] int R,
+    [property: JsonPropertyName("g")] int G,
+    [property: JsonPropertyName("b")] int B,
+    [property: JsonPropertyName("yaw")] float Yaw = 0f,
+    [property: JsonPropertyName("walking")] bool Walking = false);
+
+public sealed record PaintColorScore(
+    [property: JsonPropertyName("playerId")] string PlayerId,
+    [property: JsonPropertyName("playerName")] string PlayerName,
+    [property: JsonPropertyName("r")] int R,
+    [property: JsonPropertyName("g")] int G,
+    [property: JsonPropertyName("b")] int B,
+    [property: JsonPropertyName("count")] int Count);
+
+public sealed record ColorPaintStateDto(
+    [property: JsonPropertyName("totalJellies")] int TotalJellies,
+    [property: JsonPropertyName("jellies")] IReadOnlyList<PaintJellyState> Jellies,
+    [property: JsonPropertyName("scores")] IReadOnlyList<PaintColorScore> Scores);
 
 public sealed record JellyPlayerState(
     [property: JsonPropertyName("id")] string Id,
@@ -360,7 +468,13 @@ public sealed record JellyPlayerState(
     [property: JsonPropertyName("eatenUntilMs")] long EatenUntilMs = 0,
     [property: JsonPropertyName("shieldUntilMs")] long ShieldUntilMs = 0,
     [property: JsonPropertyName("votedModeId")] string? VotedModeId = null,
-    [property: JsonPropertyName("isReady")] bool IsReady = false);
+    [property: JsonPropertyName("isReady")] bool IsReady = false,
+    [property: JsonPropertyName("alive")] bool Alive = true,
+    [property: JsonPropertyName("survivalProgress")] int SurvivalProgress = 0,
+    [property: JsonPropertyName("paintCount")] int PaintCount = 0,
+    [property: JsonPropertyName("assignedR")] int? AssignedR = null,
+    [property: JsonPropertyName("assignedG")] int? AssignedG = null,
+    [property: JsonPropertyName("assignedB")] int? AssignedB = null);
 
 public sealed record JellyServerStageInfo(
     [property: JsonPropertyName("id")] string Id,

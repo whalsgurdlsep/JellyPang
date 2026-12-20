@@ -29,6 +29,16 @@
     hasPlayerYaw: false,
   };
 
+  const bridgeFlags = {
+    hideOriginalJellies: false,
+    forcePlayerColor: null, // [r, g, b] in 0..1 when Mode 4 locks player color
+    paintJellies: null, // interpolated Mode 4 jellies to render inside #gl-canvas with real depth testing
+    staticJellyGeom: null, // { verts, indices, indexCount }
+    staticJellyNorm: null, // Float32Array(16)
+    staticJellyImage: null, // HTMLImageElement when loaded
+    lightDir: [-0.11, 0.76, 0.64],
+  };
+
   (function installWebGLSpy() {
     if (typeof WebGL2RenderingContext === 'undefined') return;
     const proto = WebGL2RenderingContext.prototype;
@@ -38,9 +48,196 @@
     const origUniform1i = proto.uniform1i;
     const origUniform2f = proto.uniform2f;
     const origUniform3f = proto.uniform3f;
+    const origUniform4f = proto.uniform4f;
+    const origDrawElements = proto.drawElements;
 
     const programUniforms = new WeakMap();
     const glState = new WeakMap();
+    const mainPaintHelpers = new WeakMap();
+
+    function getOrCreateMainPaintHelper(gl) {
+      let h = mainPaintHelpers.get(gl);
+      if (h) {
+        if (!h.texUploaded && bridgeFlags.staticJellyImage) {
+          gl.bindTexture(gl.TEXTURE_2D, h.tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bridgeFlags.staticJellyImage);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          h.texUploaded = true;
+        }
+        return h;
+      }
+      if (!bridgeFlags.staticJellyGeom) return null;
+
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null;
+      };
+      const vs = compile(gl.VERTEX_SHADER, `#version 300 es
+        precision highp float;
+        layout(location=0) in vec3 aPos;
+        layout(location=1) in vec3 aNormal;
+        layout(location=2) in vec2 aUv;
+        uniform mat4 uViewProj;
+        uniform mat4 uModel;
+        out vec3 vWorldPos;
+        out vec3 vNormal;
+        out vec2 vUv;
+        void main() {
+          vec4 wp = uModel * vec4(aPos, 1.0);
+          vWorldPos = wp.xyz;
+          vNormal = normalize(mat3(uModel) * aNormal);
+          vUv = aUv;
+          gl_Position = uViewProj * wp;
+        }
+      `);
+      const fs = compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec3 vWorldPos;
+        in vec3 vNormal;
+        in vec2 vUv;
+        uniform sampler2D uTex;
+        uniform float uUseTex;
+        uniform vec3 uColor;
+        uniform vec3 uLightDir;
+        uniform vec3 uCamPos;
+        out vec4 fragColor;
+        void main() {
+          vec3 N = normalize(vNormal);
+          vec3 L = normalize(uLightDir);
+          vec3 V = normalize(uCamPos - vWorldPos);
+          float NdotL = max(dot(N, L), 0.0);
+          float hemi = N.y * 0.5 + 0.5;
+          vec3 ambient = mix(vec3(0.52, 0.44, 0.48), vec3(0.95, 0.94, 0.98), hemi) * 0.64;
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.48;
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+          vec3 baseCol = uColor;
+          if (uUseTex > 0.5) {
+            vec3 tex = texture(uTex, vUv).rgb;
+            baseCol = uColor * mix(vec3(0.35), vec3(1.0), tex);
+          }
+          vec3 lit = baseCol * (ambient + NdotL * 0.66) + mix(baseCol, vec3(1.0), 0.35) * fresnel * 0.40 + vec3(spec);
+          fragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+        }
+      `);
+      if (!vs || !fs) return null;
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+
+      const geom = bridgeFlags.staticJellyGeom;
+      const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, geom.verts, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
+      gl.bindVertexArray(prevVao);
+
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+
+      h = {
+        prog,
+        vao,
+        indexCount: geom.indexCount,
+        tex,
+        texUploaded: false,
+        uViewProj: origGetUniformLocation.call(gl, prog, 'uViewProj'),
+        uModel: origGetUniformLocation.call(gl, prog, 'uModel'),
+        uTex: origGetUniformLocation.call(gl, prog, 'uTex'),
+        uUseTex: origGetUniformLocation.call(gl, prog, 'uUseTex'),
+        uColor: origGetUniformLocation.call(gl, prog, 'uColor'),
+        uLightDir: origGetUniformLocation.call(gl, prog, 'uLightDir'),
+        uCamPos: origGetUniformLocation.call(gl, prog, 'uCamPos'),
+      };
+      if (bridgeFlags.staticJellyImage) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bridgeFlags.staticJellyImage);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        h.texUploaded = true;
+      }
+      mainPaintHelpers.set(gl, h);
+      return h;
+    }
+
+    function drawMode4JelliesInMainContext(gl, st) {
+      const list = bridgeFlags.paintJellies;
+      if (!list || list.length === 0 || !bridgeFlags.staticJellyNorm) return;
+      const h = getOrCreateMainPaintHelper(gl);
+      if (!h) return;
+
+      // Save minimal GL state
+      const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
+      const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE);
+      const prevCull = gl.isEnabled(gl.CULL_FACE);
+      const prevBlend = gl.isEnabled(gl.BLEND);
+      const prevDepthTest = gl.isEnabled(gl.DEPTH_TEST);
+      const prevDepthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+      const prevFrontFace = gl.getParameter(gl.FRONT_FACE);
+      gl.activeTexture(gl.TEXTURE0);
+      const prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+
+      origUseProgram.call(gl, h.prog);
+      origUniformMatrix4fv.call(gl, h.uViewProj, false, st.pendingVp);
+      origUniform3f.call(gl, h.uLightDir, bridgeFlags.lightDir[0], bridgeFlags.lightDir[1], bridgeFlags.lightDir[2]);
+      origUniform3f.call(gl, h.uCamPos, st.pendingPos[0], st.pendingPos[1], st.pendingPos[2]);
+      gl.bindTexture(gl.TEXTURE_2D, h.tex);
+      origUniform1i.call(gl, h.uTex, 0);
+      gl.uniform1f(h.uUseTex, h.texUploaded ? 1.0 : 0.0);
+      gl.bindVertexArray(h.vao);
+
+      const nowSec = performance.now() * 0.001;
+      for (let i = 0; i < list.length; i++) {
+        const pj = list[i];
+        const bob = pj.walking ? Math.abs(Math.sin(nowSec * 9.0 + i)) * 0.28 : Math.sin(nowSec * 3.0 + i * 0.7) * 0.07;
+        const yaw = pj.walking ? (pj.cyaw + Math.PI) : ((i * 0.9) + nowSec * 0.25);
+        const model = mat4Mul(
+          makeTransform({ x: pj.cx, y: pj.cy + bob, z: pj.cz }, quatFromYaw(yaw), { x: 1.05, y: 1.05, z: 1.05 }),
+          bridgeFlags.staticJellyNorm
+        );
+        gl.frontFace(mat3Det(model) < 0 ? gl.CW : gl.CCW);
+        origUniformMatrix4fv.call(gl, h.uModel, false, model);
+        origUniform3f.call(gl, h.uColor, (pj.r ?? 255) / 255, (pj.g ?? 255) / 255, (pj.b ?? 255) / 255);
+        origDrawElements.call(gl, gl.TRIANGLES, h.indexCount, gl.UNSIGNED_INT, 0);
+      }
+
+      // Restore GL state
+      gl.bindTexture(gl.TEXTURE_2D, prevTex0);
+      gl.activeTexture(prevActiveTex);
+      gl.bindVertexArray(prevVao);
+      origUseProgram.call(gl, prevProg);
+      gl.frontFace(prevFrontFace);
+      gl.depthMask(prevDepthMask);
+      if (prevDepthTest) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+      if (prevBlend) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+      if (prevCull) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+    }
 
     function getState(gl) {
       let s = glState.get(gl);
@@ -170,6 +367,40 @@
       }
       return origUniform2f.call(this, loc, x, y);
     };
+
+    proto.uniform4f = function (loc, x, y, z, w) {
+      if (loc && isGameCanvas(this) && bridgeFlags.forcePlayerColor) {
+        const st = getState(this);
+        if (st.surfaceKind === 1) {
+          const map = st.program ? programUniforms.get(st.program) : null;
+          const name = map ? map.get(loc) : null;
+          if (name === 'baseColor' || name === 'fresnelColor') {
+            const c = bridgeFlags.forcePlayerColor;
+            return origUniform4f.call(this, loc, c[0], c[1], c[2], w);
+          }
+        }
+      }
+      return origUniform4f.call(this, loc, x, y, z, w);
+    };
+
+    proto.drawElements = function (mode, count, type, offset) {
+      if (isGameCanvas(this) && bridgeFlags.hideOriginalJellies) {
+        const st = getState(this);
+        if (st.surfaceKind === 2 || st.surfaceKind === 6) {
+          return;
+        }
+        const res = origDrawElements.call(this, mode, count, type, offset);
+        // Right after local player bear draws in the main pass, render Mode 4 white/painted jellies
+        // directly in #gl-canvas so they share the REAL terrain & prop depth buffer!
+        if (st.surfaceKind === 1 && st.inMainPass && st.shadowPass === 0 && bridgeFlags.paintJellies) {
+          try {
+            drawMode4JelliesInMainContext(this, st);
+          } catch (_) { /* ignore */ }
+        }
+        return res;
+      }
+      return origDrawElements.call(this, mode, count, type, offset);
+    };
   })();
 
   // ============================================================================
@@ -298,6 +529,56 @@
     return await new Response(stream).arrayBuffer();
   }
 
+  function mat4Perspective(fovyRad, aspect, near, far) {
+    const f = 1 / Math.tan(fovyRad * 0.5);
+    const nf = 1 / (near - far);
+    const out = new Float32Array(16);
+    out[0] = f / Math.max(0.01, aspect);
+    out[5] = f;
+    out[10] = (far + near) * nf;
+    out[11] = -1;
+    out[14] = 2 * far * near * nf;
+    return out;
+  }
+
+  function mat4Ortho(left, right, bottom, top, near, far) {
+    const rl = 1 / (right - left);
+    const tb = 1 / (top - bottom);
+    const fn = 1 / (far - near);
+    const out = new Float32Array(16);
+    out[0] = 2 * rl;
+    out[5] = 2 * tb;
+    out[10] = -2 * fn;
+    out[12] = -(right + left) * rl;
+    out[13] = -(top + bottom) * tb;
+    out[14] = -(far + near) * fn;
+    out[15] = 1;
+    return out;
+  }
+
+  function mat4LookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let len = Math.hypot(zx, zy, zz) || 1;
+    zx /= len; zy /= len; zz /= len;
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz) || 1;
+    xx /= len; xy /= len; xz /= len;
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+    const out = new Float32Array(16);
+    out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+    out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+    out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+    out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    out[15] = 1;
+    return out;
+  }
+
   function parseJgm(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let offset = 0;
@@ -309,26 +590,42 @@
     const magic = readU32();
     if (magic !== JGM2_MAGIC && magic !== JGM1_MAGIC) throw new Error('Unsupported JGM');
     const vertexCount = readU32(), normalCount = readU32(), tangentCount = readU32(), uv0Count = readU32(), submeshCount = readU32();
-    const verts = new Float32Array(vertexCount * 6);
+    const verts = new Float32Array(vertexCount * 8);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let i = 0; i < vertexCount; i++) {
-      verts[i * 6 + 0] = readF32();
-      verts[i * 6 + 1] = readF32();
-      verts[i * 6 + 2] = -readF32();
-      verts[i * 6 + 3] = 0; verts[i * 6 + 4] = 1; verts[i * 6 + 5] = 0;
+      const px = readF32();
+      const py = readF32();
+      const pz = -readF32();
+      verts[i * 8 + 0] = px;
+      verts[i * 8 + 1] = py;
+      verts[i * 8 + 2] = pz;
+      verts[i * 8 + 3] = 0; verts[i * 8 + 4] = 1; verts[i * 8 + 5] = 0;
+      verts[i * 8 + 6] = 0; verts[i * 8 + 7] = 0;
+      if (px < minX) minX = px; if (px > maxX) maxX = px;
+      if (py < minY) minY = py; if (py > maxY) maxY = py;
+      if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
     }
     if (magic === JGM2_MAGIC) {
       const invI16 = 1 / 32767;
       for (let i = 0; i < normalCount; i++) {
-        verts[i * 6 + 3] = readI16() * invI16;
-        verts[i * 6 + 4] = readI16() * invI16;
-        verts[i * 6 + 5] = -(readI16() * invI16);
+        verts[i * 8 + 3] = readI16() * invI16;
+        verts[i * 8 + 4] = readI16() * invI16;
+        verts[i * 8 + 5] = -(readI16() * invI16);
       }
-      offset += tangentCount * 8 + uv0Count * 8;
+      offset += tangentCount * 8;
     } else {
       for (let i = 0; i < normalCount; i++) {
-        verts[i * 6 + 3] = readF32(); verts[i * 6 + 4] = readF32(); verts[i * 6 + 5] = -readF32();
+        verts[i * 8 + 3] = readF32(); verts[i * 8 + 4] = readF32(); verts[i * 8 + 5] = -readF32();
       }
-      offset += tangentCount * 16 + uv0Count * 8;
+      offset += tangentCount * 16;
+    }
+    for (let i = 0; i < uv0Count; i++) {
+      const u = readF32();
+      const v = readF32();
+      if (i < vertexCount) {
+        verts[i * 8 + 6] = u;
+        verts[i * 8 + 7] = 1 - v;
+      }
     }
     const counts = [];
     let totalIndices = 0;
@@ -346,7 +643,13 @@
       }
       cursor += c;
     }
-    return { verts, indices, vertexCount, indexCount: totalIndices };
+    return {
+      verts,
+      indices,
+      vertexCount,
+      indexCount: totalIndices,
+      bounds: { minX, maxX, minY, maxY, minZ, maxZ },
+    };
   }
 
   // ============================================================================
@@ -363,8 +666,23 @@
       this.clips = { idle: [], walk: [], jump: [] };
       this.clipMeta = { idle: { seconds: 1 }, walk: { seconds: 1 }, jump: { seconds: 1 } };
       this.restMesh = null;
+      this.bearBottomLift = 0.0;
+      this.biscuitMesh = null;
+      this.biscuitNorm = mat4Identity();
+      this.biscuitTex = null;
+      this.biscuitTexReady = false;
+      this.bearTex = null;
+      this.bearTexReady = false;
+      this.staticJellyTex = null;
+      this.staticJellyTexReady = false;
+      this.staticJellyMesh = null;
+      this.staticJellyNorm = mat4Identity();
       this.shadowMesh = null;
+      this.skyMesh = null;
       this.program = null;
+      this.skyProgram = null;
+      this.milkProgram = null;
+      this.biscuitProgram = null;
       this.shadowProgram = null;
       if (this.gl) {
         this.initShaders();
@@ -386,14 +704,17 @@
         precision highp float;
         layout(location=0) in vec3 aPos;
         layout(location=1) in vec3 aNormal;
+        layout(location=2) in vec2 aUv;
         uniform mat4 uViewProj;
         uniform mat4 uModel;
         out vec3 vWorldPos;
         out vec3 vNormal;
+        out vec2 vUv;
         void main() {
           vec4 wp = uModel * vec4(aPos, 1.0);
           vWorldPos = wp.xyz;
           vNormal = normalize(mat3(uModel) * aNormal);
+          vUv = aUv;
           gl_Position = uViewProj * wp;
         }
       `);
@@ -401,6 +722,9 @@
         precision highp float;
         in vec3 vWorldPos;
         in vec3 vNormal;
+        in vec2 vUv;
+        uniform sampler2D uTex;
+        uniform float uTexMode; // 0 = untextured, 1 = heart bear gummy, 2 = static jelly
         uniform vec3 uColor;
         uniform vec3 uLightDir;
         uniform vec3 uCamPos;
@@ -413,12 +737,27 @@
           vec3 V = normalize(uCamPos - vWorldPos);
           float NdotL = max(dot(N, L), 0.0);
           float hemi = N.y * 0.5 + 0.5;
-          vec3 ambient = mix(vec3(0.42, 0.34, 0.36), vec3(0.86, 0.88, 0.94), hemi) * 0.58;
+          vec3 ambient = mix(vec3(0.54, 0.44, 0.48), vec3(0.96, 0.94, 0.98), hemi) * 0.62;
           vec3 H = normalize(L + V);
-          float spec = pow(max(dot(N, H), 0.0), 36.0) * 0.55;
-          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.4);
-          vec3 rimTint = uShield > 0.5 ? vec3(1.0, 0.88, 0.25) : mix(uColor, vec3(1.0), 0.16);
-          vec3 lit = uColor * (ambient + NdotL * 0.72) + rimTint * fresnel * (uShield > 0.5 ? 0.85 : 0.42) + vec3(spec);
+          float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.58;
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+
+          vec3 baseCol = uColor;
+          if (uTexMode > 0.5 && uTexMode < 1.5) {
+            // Heart Bear shader look (eyes, heart belly, glossy gummy blend)
+            vec3 tex = texture(uTex, vUv).rgb;
+            vec3 invTex = 1.0 - tex;
+            float darkDetail = clamp((invTex.r + invTex.g + invTex.b) * 0.333, 0.0, 1.0);
+            baseCol = mix(uColor, uColor * 0.48 + vec3(0.06, 0.03, 0.05), smoothstep(0.18, 0.85, darkDetail));
+            baseCol = mix(baseCol, min(vec3(1.0), baseCol * 1.12 + vec3(0.06)), 0.25);
+          } else if (uTexMode >= 1.5) {
+            // Static enemy bear jelly look
+            vec3 tex = texture(uTex, vUv).rgb;
+            baseCol = uColor * mix(vec3(0.35), vec3(1.0), tex);
+          }
+
+          vec3 rimTint = uShield > 0.5 ? vec3(1.0, 0.88, 0.25) : mix(baseCol, vec3(1.0, 0.96, 0.98), 0.42);
+          vec3 lit = baseCol * (ambient + NdotL * 0.68) + rimTint * fresnel * (uShield > 0.5 ? 0.9 : 0.48) + vec3(spec);
           fragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);
         }
       `);
@@ -431,11 +770,92 @@
           id: prog,
           uViewProj: gl.getUniformLocation(prog, 'uViewProj'),
           uModel: gl.getUniformLocation(prog, 'uModel'),
+          uTex: gl.getUniformLocation(prog, 'uTex'),
+          uTexMode: gl.getUniformLocation(prog, 'uTexMode'),
           uColor: gl.getUniformLocation(prog, 'uColor'),
           uLightDir: gl.getUniformLocation(prog, 'uLightDir'),
           uCamPos: gl.getUniformLocation(prog, 'uCamPos'),
           uAlpha: gl.getUniformLocation(prog, 'uAlpha'),
           uShield: gl.getUniformLocation(prog, 'uShield'),
+        };
+      }
+
+      // Cotton Candy Morning sky gradient backdrop for Mode 3 (matches original world atmosphere)
+      const skyVs = this.compile(gl.VERTEX_SHADER, `#version 300 es
+        precision highp float;
+        layout(location=0) in vec2 aPos;
+        out vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.9999, 1.0);
+        }
+      `);
+      const skyFs = this.compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 fragColor;
+        void main() {
+          float t = clamp(vUv.y, 0.0, 1.0);
+          vec3 low  = vec3(0.99, 0.82, 0.84); // soft cotton-candy pink horizon
+          vec3 mid  = vec3(0.98, 0.93, 0.88); // warm cream morning glow
+          vec3 high = vec3(0.68, 0.85, 0.98); // pastel morning sky blue
+          vec3 col = t < 0.45 ? mix(low, mid, smoothstep(0.0, 0.45, t)) : mix(mid, high, smoothstep(0.45, 1.0, t));
+          fragColor = vec4(col, 1.0);
+        }
+      `);
+      if (skyVs && skyFs) {
+        const skyProg = gl.createProgram();
+        gl.attachShader(skyProg, skyVs);
+        gl.attachShader(skyProg, skyFs);
+        gl.linkProgram(skyProg);
+        this.skyProgram = { id: skyProg };
+      }
+
+      // Creamy rippling milk sea below the biscuit tiles in Mode 3
+      const mvs = this.compile(gl.VERTEX_SHADER, `#version 300 es
+        precision highp float;
+        layout(location=0) in vec2 aLocal;
+        uniform mat4 uViewProj;
+        uniform float uMilkY;
+        uniform float uHalfSize;
+        out vec2 vWorldXZ;
+        void main() {
+          vec2 xz = aLocal * uHalfSize;
+          vWorldXZ = xz;
+          gl_Position = uViewProj * vec4(xz.x, uMilkY, xz.y, 1.0);
+        }
+      `);
+      const mfs = this.compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec2 vWorldXZ;
+        uniform float uTime;
+        out vec4 fragColor;
+        void main() {
+          vec2 p = vWorldXZ * 0.14;
+          float w1 = sin(p.x * 1.4 + uTime * 1.3 + cos(p.y * 1.1 - uTime * 0.9));
+          float w2 = cos(p.y * 1.7 - uTime * 1.1 + sin(p.x * 1.2 + uTime * 0.7));
+          float ripple = (w1 + w2) * 0.25 + 0.5;
+          vec3 cream = vec3(0.99, 0.97, 0.94);
+          vec3 softMilk = vec3(0.93, 0.95, 0.99);
+          vec3 highlight = vec3(1.0, 0.995, 0.985);
+          vec3 col = mix(softMilk, cream, smoothstep(0.25, 0.78, ripple));
+          col = mix(col, highlight, smoothstep(0.75, 0.98, ripple) * 0.55);
+          float edgeDist = length(vWorldXZ) / 95.0;
+          float fade = 1.0 - smoothstep(0.65, 1.0, edgeDist);
+          fragColor = vec4(col, 0.96 * fade);
+        }
+      `);
+      if (mvs && mfs) {
+        const mprog = gl.createProgram();
+        gl.attachShader(mprog, mvs);
+        gl.attachShader(mprog, mfs);
+        gl.linkProgram(mprog);
+        this.milkProgram = {
+          id: mprog,
+          uViewProj: gl.getUniformLocation(mprog, 'uViewProj'),
+          uMilkY: gl.getUniformLocation(mprog, 'uMilkY'),
+          uHalfSize: gl.getUniformLocation(mprog, 'uHalfSize'),
+          uTime: gl.getUniformLocation(mprog, 'uTime'),
         };
       }
 
@@ -475,6 +895,66 @@
           uRadius: gl.getUniformLocation(sprog, 'uRadius'),
         };
       }
+
+      // Textured biscuit tile shader (Mode 3 Survival) with red blink telegraph
+      const bvs = this.compile(gl.VERTEX_SHADER, `#version 300 es
+        precision highp float;
+        layout(location=0) in vec3 aPos;
+        layout(location=1) in vec3 aNormal;
+        layout(location=2) in vec2 aUv;
+        uniform mat4 uViewProj;
+        uniform mat4 uModel;
+        out vec3 vWorldPos;
+        out vec3 vNormal;
+        out vec2 vUv;
+        void main() {
+          vec4 wp = uModel * vec4(aPos, 1.0);
+          vWorldPos = wp.xyz;
+          vNormal = normalize(mat3(uModel) * aNormal);
+          vUv = aUv;
+          gl_Position = uViewProj * wp;
+        }
+      `);
+      const bfs = this.compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec3 vWorldPos;
+        in vec3 vNormal;
+        in vec2 vUv;
+        uniform sampler2D uTex;
+        uniform float uUseTex;
+        uniform float uFlashRed;
+        uniform vec3 uLightDir;
+        uniform vec3 uCamPos;
+        out vec4 fragColor;
+        void main() {
+          vec3 N = normalize(vNormal);
+          vec3 L = normalize(uLightDir);
+          float NdotL = max(dot(N, L), 0.0);
+          float hemi = N.y * 0.5 + 0.5;
+          vec3 ambient = mix(vec3(0.55, 0.44, 0.36), vec3(0.95, 0.90, 0.84), hemi) * 0.65;
+          vec3 base = uUseTex > 0.5 ? texture(uTex, vUv).rgb : vec3(0.86, 0.68, 0.44);
+          vec3 lit = base * (ambient + NdotL * 0.62);
+          vec3 redAlert = vec3(1.0, 0.14, 0.16);
+          lit = mix(lit, redAlert, clamp(uFlashRed, 0.0, 0.88));
+          fragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+        }
+      `);
+      if (bvs && bfs) {
+        const bprog = gl.createProgram();
+        gl.attachShader(bprog, bvs);
+        gl.attachShader(bprog, bfs);
+        gl.linkProgram(bprog);
+        this.biscuitProgram = {
+          id: bprog,
+          uViewProj: gl.getUniformLocation(bprog, 'uViewProj'),
+          uModel: gl.getUniformLocation(bprog, 'uModel'),
+          uTex: gl.getUniformLocation(bprog, 'uTex'),
+          uUseTex: gl.getUniformLocation(bprog, 'uUseTex'),
+          uFlashRed: gl.getUniformLocation(bprog, 'uFlashRed'),
+          uLightDir: gl.getUniformLocation(bprog, 'uLightDir'),
+          uCamPos: gl.getUniformLocation(bprog, 'uCamPos'),
+        };
+      }
     }
 
     initShadowDisc() {
@@ -498,14 +978,37 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, geom.verts, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
       gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      return { vao, indexCount: geom.indexCount };
+      return { vao, indexCount: geom.indexCount, bounds: geom.bounds };
+    }
+
+    loadTexture2D(url, onReady) {
+      const gl = this.gl;
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        if (onReady) onReady(img);
+      };
+      img.src = url;
+      return tex;
     }
 
     async ensureAssetsLoaded() {
@@ -526,6 +1029,7 @@
         if (scene.visual && scene.visual.lightDirection) {
           const ld = scene.visual.lightDirection;
           this.lightDir = [ld.x, ld.y, -ld.z];
+          bridgeFlags.lightDir = this.lightDir;
         }
 
         const magic = new DataView(pakBuf).getUint32(0, true);
@@ -536,13 +1040,31 @@
         const dataStart = 4 + manifestLen;
         const manifest = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 4, manifestLen)));
 
-        const loadEntry = (relPath) => {
+        const parseEntry = (relPath) => {
           const pair = manifest[normalizeContentKey(relPath)];
           if (!pair) return null;
-          return this.uploadGeometry(parseJgm(new Uint8Array(raw, dataStart + pair[0], pair[1])));
+          return parseJgm(new Uint8Array(raw, dataStart + pair[0], pair[1]));
+        };
+        const loadEntry = (relPath) => {
+          const geom = parseEntry(relPath);
+          return geom ? this.uploadGeometry(geom) : null;
         };
 
         this.restMesh = loadEntry(scene.player.meshFile);
+        // Compute exact lowest Y of player bear after childModel at scale=1 so feet never sink into biscuit tiles
+        if (this.restMesh && this.restMesh.bounds) {
+          const b = this.restMesh.bounds;
+          const m = this.childModel;
+          let minY = Infinity;
+          const xs = [b.minX, b.maxX], ys = [b.minY, b.maxY], zs = [b.minZ, b.maxZ];
+          for (const px of xs) for (const py of ys) for (const pz of zs) {
+            const wy = m[1] * px + m[5] * py + m[9] * pz + m[13];
+            if (wy < minY) minY = wy;
+          }
+          if (Number.isFinite(minY)) {
+            this.bearBottomLift = Math.max(0, -minY);
+          }
+        }
         const loadClip = (clipKey, clipJson) => {
           if (!clipJson || !Array.isArray(clipJson.frames) || clipJson.frames.length === 0) return;
           const step = Math.max(1, Math.floor(clipJson.frames.length / 16));
@@ -557,6 +1079,77 @@
         loadClip('idle', scene.visual.idle);
         loadClip('walk', scene.visual.walk);
         loadClip('jump', scene.visual.jump);
+
+        // Mode 3: Load biscuit floor mesh (cookie_high) + texture & normalize flat top at y=0
+        const biscuitMeshPath = 'data/4726382e0671ca9459377fd501903c01_-4434520673447221641.jgm';
+        const bm = loadEntry(biscuitMeshPath);
+        if (bm && bm.bounds) {
+          this.biscuitMesh = bm;
+          const b = bm.bounds;
+          const sx = Math.max(1e-4, b.maxX - b.minX);
+          const sy = Math.max(1e-4, b.maxY - b.minY);
+          const sz = Math.max(1e-4, b.maxZ - b.minZ);
+          const cx = (b.minX + b.maxX) * 0.5;
+          const cy = (b.minY + b.maxY) * 0.5;
+          const cz = (b.minZ + b.maxZ) * 0.5;
+          // If Z is the thinnest axis (Blender/FBX Z-up), rotate -90 deg around X so flat face is horizontal!
+          if (sz < sy * 0.6) {
+            const rotX = new Float32Array([1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1]);
+            // After rotX: newX = x, newY = -z, newZ = y
+            const pre = mat4Mul(rotX, mat4Translate({ x: -cx, y: -cy, z: -cz }));
+            // Top in newY is sz*0.5 -> shift down by -sz*0.5 so top is at y=0
+            const sc = mat4Scale({ x: 1 / sx, y: 1 / sz, z: 1 / sy });
+            this.biscuitNorm = mat4Mul(mat4Translate({ x: 0, y: -0.5, z: 0 }), mat4Mul(sc, pre));
+          } else {
+            const pre = mat4Translate({ x: -cx, y: -b.maxY, z: -cz });
+            this.biscuitNorm = mat4Mul(mat4Scale({ x: 1 / sx, y: 1 / sy, z: 1 / sz }), pre);
+          }
+          this.biscuitTex = this.loadTexture2D(
+            '/content/source/Assets/Resources/Models/CookieGround/Textures/c_low__AlbedoTransparency.webp',
+            () => { this.biscuitTexReady = true; }
+          );
+        }
+
+        // Load Heart Bear & Static Bear Jelly textures so bears match original game look
+        this.bearTex = this.loadTexture2D(
+          '/content/source/Assets/Prefabs/PlayerJellies/Textures/heart_bear_UMesh_BaseMap_GreyA.webp',
+          () => { this.bearTexReady = true; }
+        );
+        this.staticJellyTex = this.loadTexture2D(
+          '/content/source/Assets/Prefabs/EnemyJellies/Textures/EnemyJelly/white_jelly_DefaultMaterial_AlbedoTransparency.webp',
+          (img) => { this.staticJellyTexReady = true; bridgeFlags.staticJellyImage = img; }
+        );
+
+        // Mode 3 & Mode 4: Load static bear jelly mesh & normalize bottom at y=0
+        const staticEntry = Array.isArray(scene.jellies) ? scene.jellies.find((j) => !j.hasAi && j.draw && j.draw.meshFile) : null;
+        const sjPath = staticEntry ? staticEntry.draw.meshFile : 'data/775962320b45e9b429e3bbbee251ef3b_-6894053023838327084.jgm';
+        const sjGeom = parseEntry(sjPath);
+        const sjm = sjGeom ? this.uploadGeometry(sjGeom) : this.restMesh;
+        if (sjm && sjm.bounds) {
+          this.staticJellyMesh = sjm;
+          const b = sjm.bounds;
+          const sx = Math.max(1e-4, b.maxX - b.minX);
+          const sy = Math.max(1e-4, b.maxY - b.minY);
+          const sz = Math.max(1e-4, b.maxZ - b.minZ);
+          const cx = (b.minX + b.maxX) * 0.5;
+          const cy = (b.minY + b.maxY) * 0.5;
+          const cz = (b.minZ + b.maxZ) * 0.5;
+          if (sz > sy * 1.15 && sz > sx * 1.05) {
+            // Upright along Z -> rotate -90 deg around X
+            const rotX = new Float32Array([1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1]);
+            const pre = mat4Mul(rotX, mat4Translate({ x: -cx, y: -cy, z: -cz }));
+            const k = 1.9 / sz;
+            this.staticJellyNorm = mat4Mul(mat4Translate({ x: 0, y: 0.95, z: 0 }), mat4Mul(mat4Scale({ x: k, y: k, z: k }), pre));
+          } else {
+            const k = 1.9 / Math.max(sy, sx, sz);
+            this.staticJellyNorm = mat4Mul(mat4Scale({ x: k, y: k, z: k }), mat4Translate({ x: -cx, y: -b.minY, z: -cz }));
+          }
+          if (sjGeom) {
+            bridgeFlags.staticJellyGeom = sjGeom;
+            bridgeFlags.staticJellyNorm = this.staticJellyNorm;
+          }
+        }
+
         this.ready = !!this.restMesh;
       } catch (err) {
         console.warn('[MP-Bridge] 3D remote bear load failed:', err);
@@ -582,13 +1175,14 @@
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
-    render(avatars, vp, camPos, nowSec, serverNowMs) {
+    render(avatars, vp, camPos, nowSec, serverNowMs, paintJellies) {
       if (!this.gl || !this.ready || !this.program) return;
       const gl = this.gl;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      if (avatars.size === 0) return;
+      const hasPaint = Array.isArray(paintJellies) && paintJellies.length > 0;
+      if (avatars.size === 0 && !hasPaint) return;
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -607,6 +1201,14 @@
           gl.uniform1f(this.shadowProgram.uRadius, Math.max(0.7, av.cscale * 0.72));
           gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
         }
+        if (hasPaint) {
+          for (let i = 0; i < paintJellies.length; i++) {
+            const pj = paintJellies[i];
+            gl.uniform3f(this.shadowProgram.uCenter, pj.x, pj.y, pj.z);
+            gl.uniform1f(this.shadowProgram.uRadius, 1.05);
+            gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+          }
+        }
         gl.depthMask(true);
       }
 
@@ -616,6 +1218,35 @@
       gl.uniformMatrix4fv(this.program.uViewProj, false, vp);
       gl.uniform3f(this.program.uLightDir, this.lightDir[0], this.lightDir[1], this.lightDir[2]);
       gl.uniform3f(this.program.uCamPos, camPos[0], camPos[1], camPos[2]);
+
+      // Mode 4 (Color Paint) white/painted bear jellies
+      if (hasPaint && this.staticJellyMesh) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.staticJellyTex);
+        gl.uniform1i(this.program.uTex, 0);
+        gl.uniform1f(this.program.uTexMode, this.staticJellyTexReady ? 2.0 : 0.0);
+        gl.bindVertexArray(this.staticJellyMesh.vao);
+        for (let i = 0; i < paintJellies.length; i++) {
+          const pj = paintJellies[i];
+          const bob = Math.sin(nowSec * 3.1 + i * 0.7) * 0.10;
+          const yaw = (i * 0.9) + nowSec * 0.35;
+          const model = mat4Mul(
+            makeTransform({ x: pj.x, y: pj.y + bob, z: pj.z }, quatFromYaw(yaw), { x: 1.05, y: 1.05, z: 1.05 }),
+            this.staticJellyNorm
+          );
+          gl.frontFace(mat3Det(model) < 0 ? gl.CW : gl.CCW);
+          gl.uniformMatrix4fv(this.program.uModel, false, model);
+          gl.uniform3f(this.program.uColor, (pj.r ?? 255) / 255, (pj.g ?? 255) / 255, (pj.b ?? 255) / 255);
+          gl.uniform1f(this.program.uAlpha, 0.98);
+          gl.uniform1f(this.program.uShield, 0.0);
+          gl.drawElements(gl.TRIANGLES, this.staticJellyMesh.indexCount, gl.UNSIGNED_INT, 0);
+        }
+      }
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.bearTex);
+      gl.uniform1i(this.program.uTex, 0);
+      gl.uniform1f(this.program.uTexMode, this.bearTexReady ? 1.0 : 0.0);
 
       for (const av of avatars.values()) {
         if (av.eatenUntilMs > serverNowMs) continue;
@@ -644,6 +1275,210 @@
       }
       gl.bindVertexArray(null);
     }
+
+    renderSurvivalArena(survivalState, localPlayer, avatars, vp, camPos, nowSec, serverNowMs) {
+      if (!this.gl || !this.ready || !this.program) return;
+      const gl = this.gl;
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(0.95, 0.88, 0.90, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // 0) Cotton Candy Morning pastel sky gradient backdrop (reuses shadow quad in NDC)
+      if (this.skyProgram && this.shadowMesh) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(this.skyProgram.id);
+        gl.bindVertexArray(this.shadowMesh.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+        gl.depthMask(true);
+      }
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      const tiles = survivalState && Array.isArray(survivalState.tiles) ? survivalState.tiles : [];
+      const jellies = survivalState && Array.isArray(survivalState.jellies) ? survivalState.jellies : [];
+      const tileSize = (survivalState && survivalState.tileSize) || 10.0;
+      const floorY = (survivalState && survivalState.floorY) || 0;
+
+      // 0.5) Creamy rippling milk sea below the biscuit arena
+      if (this.milkProgram && this.shadowMesh) {
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(this.milkProgram.id);
+        gl.uniformMatrix4fv(this.milkProgram.uViewProj, false, vp);
+        gl.uniform1f(this.milkProgram.uMilkY, floorY - 12.5);
+        gl.uniform1f(this.milkProgram.uHalfSize, 95.0);
+        gl.uniform1f(this.milkProgram.uTime, nowSec);
+        gl.bindVertexArray(this.shadowMesh.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+      }
+
+      // 1) Render flat biscuit tiles (normal / red-blinking; skip 'gone' tiles!)
+      if (this.biscuitProgram && this.biscuitMesh && tiles.length > 0) {
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(this.biscuitProgram.id);
+        gl.uniformMatrix4fv(this.biscuitProgram.uViewProj, false, vp);
+        gl.uniform3f(this.biscuitProgram.uLightDir, this.lightDir[0], this.lightDir[1], this.lightDir[2]);
+        gl.uniform3f(this.biscuitProgram.uCamPos, camPos[0], camPos[1], camPos[2]);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.biscuitTex);
+        gl.uniform1i(this.biscuitProgram.uTex, 0);
+        gl.uniform1f(this.biscuitProgram.uUseTex, this.biscuitTexReady ? 1.0 : 0.0);
+        gl.bindVertexArray(this.biscuitMesh.vao);
+
+        for (let i = 0; i < tiles.length; i++) {
+          const tile = tiles[i];
+          if (tile.state === 'gone') continue;
+
+          let flashRed = 0.0;
+          let shakeX = 0;
+          let shakeZ = 0;
+          if (tile.state === 'blinking') {
+            const pulse = 0.5 + 0.5 * Math.sin(nowSec * 24.0 + i * 0.6);
+            flashRed = 0.25 + 0.65 * pulse;
+            shakeX = Math.sin(nowSec * 48.0 + i) * 0.14;
+            shakeZ = Math.cos(nowSec * 44.0 + i) * 0.14;
+          }
+
+          const tileTransform = makeTransform(
+            { x: tile.x + shakeX, y: floorY, z: tile.z + shakeZ },
+            { x: 0, y: 0, z: 0, w: 1 },
+            { x: tileSize, y: 1.6, z: tileSize }
+          );
+          const model = mat4Mul(tileTransform, this.biscuitNorm);
+          gl.uniformMatrix4fv(this.biscuitProgram.uModel, false, model);
+          gl.uniform1f(this.biscuitProgram.uFlashRed, flashRed);
+          gl.drawElements(gl.TRIANGLES, this.biscuitMesh.indexCount, gl.UNSIGNED_INT, 0);
+        }
+      }
+
+      // 2) Shadows on solid tiles
+      if (this.shadowProgram && this.shadowMesh) {
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(false);
+        gl.useProgram(this.shadowProgram.id);
+        gl.uniformMatrix4fv(this.shadowProgram.uViewProj, false, vp);
+        gl.bindVertexArray(this.shadowMesh.vao);
+
+        for (let i = 0; i < jellies.length; i++) {
+          const j = jellies[i];
+          if (j.falling) continue;
+          gl.uniform3f(this.shadowProgram.uCenter, j.x, floorY + 0.05, j.z);
+          gl.uniform1f(this.shadowProgram.uRadius, 1.0);
+          gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+        }
+        if (localPlayer && localPlayer.alive && localPlayer.y >= floorY - 0.5) {
+          gl.uniform3f(this.shadowProgram.uCenter, localPlayer.x, floorY + 0.06, localPlayer.z);
+          gl.uniform1f(this.shadowProgram.uRadius, Math.max(0.8, localPlayer.scale * 0.65));
+          gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+        }
+        for (const av of avatars.values()) {
+          if (av.alive === false || av.cy < floorY - 0.5) continue;
+          gl.uniform3f(this.shadowProgram.uCenter, av.cx, floorY + 0.06, av.cz);
+          gl.uniform1f(this.shadowProgram.uRadius, Math.max(0.8, av.cscale * 0.65));
+          gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
+        }
+        gl.depthMask(true);
+      }
+
+      // 3) Static bear jellies (including falling jellies when their tile disappears!)
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.useProgram(this.program.id);
+      gl.uniformMatrix4fv(this.program.uViewProj, false, vp);
+      gl.uniform3f(this.program.uLightDir, this.lightDir[0], this.lightDir[1], this.lightDir[2]);
+      gl.uniform3f(this.program.uCamPos, camPos[0], camPos[1], camPos[2]);
+
+      if (this.staticJellyMesh && jellies.length > 0) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.staticJellyTex);
+        gl.uniform1i(this.program.uTex, 0);
+        gl.uniform1f(this.program.uTexMode, this.staticJellyTexReady ? 2.0 : 0.0);
+        gl.bindVertexArray(this.staticJellyMesh.vao);
+        for (let i = 0; i < jellies.length; i++) {
+          const j = jellies[i];
+          let jy = j.y;
+          let yaw = i * 1.1;
+          let alpha = 0.98;
+          if (j.falling) {
+            const elapsedSec = Math.max(0, (serverNowMs - (j.fallenAtMs || serverNowMs)) / 1000);
+            jy = j.y - 0.5 * 34.0 * elapsedSec * elapsedSec;
+            yaw += elapsedSec * 5.0;
+            alpha = Math.max(0.15, 1.0 - elapsedSec * 0.55);
+          } else {
+            jy = j.y + Math.sin(nowSec * 3.0 + i) * 0.12;
+          }
+          const model = mat4Mul(
+            makeTransform({ x: j.x, y: jy, z: j.z }, quatFromYaw(yaw), { x: 1.05, y: 1.05, z: 1.05 }),
+            this.staticJellyNorm
+          );
+          gl.frontFace(mat3Det(model) < 0 ? gl.CW : gl.CCW);
+          gl.uniformMatrix4fv(this.program.uModel, false, model);
+          gl.uniform3f(this.program.uColor, (j.r ?? 255) / 255, (j.g ?? 200) / 255, (j.b ?? 180) / 255);
+          gl.uniform1f(this.program.uAlpha, alpha);
+          gl.uniform1f(this.program.uShield, 0.0);
+          gl.drawElements(gl.TRIANGLES, this.staticJellyMesh.indexCount, gl.UNSIGNED_INT, 0);
+        }
+      }
+
+      // Helper to render one animated bear
+      const drawBear = (x, y, z, yaw, scale, r, g, b, anim, animOffset, shield) => {
+        const clipKey = anim === 'move' ? 'walk' : anim === 'jump' ? 'jump' : 'idle';
+        const frames = this.clips[clipKey];
+        let mesh = this.restMesh;
+        if (frames && frames.length > 0) {
+          const meta = this.clipMeta[clipKey];
+          const phase = ((nowSec + animOffset) % meta.seconds) / meta.seconds;
+          mesh = frames[Math.min(frames.length - 1, Math.floor(phase * frames.length))];
+        }
+        if (!mesh) return;
+        const rot = quatFromYaw(yaw);
+        const s = Math.max(0.5, scale);
+        // Lift bear by bearBottomLift * s so feet rest flush on top of biscuit tiles (never sunken)
+        const liftY = y + this.bearBottomLift * s;
+        const model = mat4Mul(makeTransform({ x, y: liftY, z }, rot, { x: s, y: s, z: s }), this.childModel);
+        gl.frontFace(mat3Det(model) < 0 ? gl.CW : gl.CCW);
+        gl.uniformMatrix4fv(this.program.uModel, false, model);
+        gl.uniform3f(this.program.uColor, r / 255, g / 255, b / 255);
+        gl.uniform1f(this.program.uAlpha, 0.98);
+        gl.uniform1f(this.program.uShield, shield ? 1.0 : 0.0);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+      };
+
+      // 4) Local & remote player bears (using original Heart Bear gummy texture)
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.bearTex);
+      gl.uniform1i(this.program.uTex, 0);
+      gl.uniform1f(this.program.uTexMode, this.bearTexReady ? 1.0 : 0.0);
+
+      if (localPlayer && localPlayer.alive) {
+        drawBear(
+          localPlayer.x, localPlayer.y, localPlayer.z,
+          localPlayer.yaw, localPlayer.scale,
+          localPlayer.r, localPlayer.g, localPlayer.b,
+          localPlayer.anim, 0,
+          localPlayer.respawnFlashUntilMs > serverNowMs
+        );
+      }
+
+      // 5) Remote surviving player bears
+      for (const av of avatars.values()) {
+        if (av.alive === false) continue;
+        drawBear(
+          av.cx, av.cy, av.cz,
+          av.cyaw, av.cscale,
+          av.cr, av.cg, av.cb,
+          av.anim, av.animOffset,
+          false
+        );
+      }
+
+      gl.bindVertexArray(null);
+    }
   }
 
   // ============================================================================
@@ -661,6 +1496,8 @@
   const DEFAULT_MODES = [
     { id: 'classic', index: 1, name: '모드 1 · 클래식 젤리팡', shortName: '클래식', description: '젤리를 먹어 목표 색과 크기를 맞추고 저울 위에서 클리어하세요!', icon: '🧸', accentColor: '#34d399' },
     { id: 'eat_battle', index: 2, name: '모드 2 · 젤리곰 잡아먹기', shortName: '잡아먹기', description: '몸집을 키운 뒤 나보다 작은 다른 플레이어를 잡아먹어 킬을 쌓으세요!', icon: '⚔️', accentColor: '#fb7185' },
+    { id: 'survival', index: 3, name: '모드 3 · 비스킷 서바이벌', shortName: '서바이벌', description: '사라지는 비스킷 발판 위에서 끝까지 살아남으세요! Lv.1 낙하 시 즉시 탈락, Lv.2+는 Lv.1 감소 후 부활!', icon: '🍪', accentColor: '#f59e0b' },
+    { id: 'color_paint', index: 4, name: '모드 4 · 젤리 색채우기', shortName: '색채우기', description: '흰색 곰돌이 젤리에 닿아 내 고유 색으로 칠하세요! 시간 종료 시 가장 많은 젤리를 칠한 플레이어가 우승!', icon: '🎨', accentColor: '#a855f7' },
   ];
 
   const FALLBACK_SERVERS = [
@@ -854,6 +1691,34 @@
       mode2SpeedActive: false,
       currentSpeedPct: 100,
 
+      // Mode 3 (survival) local & synced state
+      survival: null,
+      survivalKeys: new Set(),
+      survivalLocal: {
+        x: 0, y: 0.5, z: 0,
+        vy: 0, yaw: 0,
+        grounded: true,
+        level: 1, scale: 2.0,
+        progress: 0,
+        r: 255, g: 245, b: 235,
+        anim: 'idle',
+        alive: true,
+        fallSentAtMs: 0,
+        respawnFlashUntilMs: 0,
+        camX: 0, camY: 36, camZ: 36,
+        camTargetX: 0, camTargetZ: 0,
+        initialized: false,
+      },
+      survivalVp: new Float32Array(16),
+      survivalCamPos: [0, 36, 36],
+
+      // Mode 4 (color_paint) local & synced state
+      colorPaint: null,
+      paintJellyVisuals: new Map(), // id -> { cx, cy, cz, cyaw, r, g, b, walking }
+      myAssignedColor: null, // { r, g, b }
+      myPaintCount: 0,
+      winnerName: null,
+
       targetColor: null,
       targetScaleLevel: null,
       rosterOpen: true,
@@ -935,6 +1800,15 @@
         }
       }
 
+      // Mode 3 (Survival): capture WASD / Arrow / Space for dedicated survival controller & block original game input
+      const isSurvivalPlaying = state.connected && state.phase === 'playing' && state.selectedModeId === 'survival';
+      if (isSurvivalPlaying && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'Space' || e.code.startsWith('Arrow'))) {
+        state.survivalKeys.add(e.code);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+
       // Block gameplay movement keys during waiting/voting/roulette/countdown or while eaten
       if (isGameplayInputLocked() && e.isTrusted) {
         const dbg = window.__jellyDebug;
@@ -947,11 +1821,16 @@
     }, true);
 
     window.addEventListener('keyup', (e) => {
+      state.survivalKeys.delete(e.code);
       const active = document.activeElement;
       if (active && root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
         e.stopImmediatePropagation();
       }
     }, true);
+
+    window.addEventListener('blur', () => {
+      state.survivalKeys.clear();
+    });
 
     function getServerLabel(serverId) {
       const found = state.servers.find((s) => s.id.toLowerCase() === (serverId || '').toLowerCase());
@@ -1124,10 +2003,13 @@
     function updateMatchHudBar() {
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
-      const isPlayingBattle = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'eat_battle';
+      const isPlaying = state.connected && screen >= 8 && state.phase === 'playing';
+      const isPlayingBattle = isPlaying && state.selectedModeId === 'eat_battle';
+      const isPlayingSurvival = isPlaying && state.selectedModeId === 'survival';
+      const isPlayingPaint = isPlaying && state.selectedModeId === 'color_paint';
 
-      // Position Mode 2 quest speech bubble pixel-accurately over Mode 1 quest bubble (goal-*-* rect)
-      if (isPlayingBattle) {
+      // Position custom mode quest speech bubble over Mode 1 quest bubble for Modes 2, 3, 4
+      if (isPlayingBattle || isPlayingSurvival || isPlayingPaint) {
         const cssW = window.innerWidth || 1280;
         const cssH = window.innerHeight || 720;
         const refAspect = 1280 / 720;
@@ -1136,7 +2018,6 @@
         const originX = (cssW - fitW) * 0.5;
         const originY = (cssH - fitH) * 0.5;
 
-        // Exact normalized rect from presentation.json goal-*-* (slightly expanded by 4px to cover border cleanly)
         const left = originX + 0.007 * fitW;
         const width = 0.226 * fitW;
         const height = 0.172 * fitH;
@@ -1146,12 +2027,27 @@
         elMode2Quest.style.top = `${Math.round(top)}px`;
         elMode2Quest.style.width = `${Math.round(Math.max(150, width))}px`;
         elMode2Quest.style.height = `${Math.round(Math.max(58, height))}px`;
+
+        const qTitle = elMode2Quest.querySelector('.mp-mode2-quest-title');
+        const qSub = elMode2Quest.querySelector('.mp-mode2-quest-sub');
+        if (isPlayingBattle) {
+          if (qTitle) qTitle.textContent = '⚔️ 젤리들을 먹어치우세요!';
+          if (qSub) qSub.textContent = '작은 젤리곰을 잡아먹어 1등이 되세요!';
+        } else if (isPlayingSurvival) {
+          if (qTitle) qTitle.textContent = state.survivalLocal.alive ? '🍪 비스킷 위에서 살아남으세요!' : '💀 탈락 · 관전 중';
+          if (qSub) qSub.textContent = state.survivalLocal.alive
+            ? `Lv.${state.survivalLocal.level} (Lv.1 낙하 시 탈락 / Lv.2+ 부활)`
+            : '최후의 1인이 결정될 때까지 관전합니다!';
+        } else if (isPlayingPaint) {
+          if (qTitle) qTitle.textContent = '🎨 흰색 곰돌이를 내 색으로!';
+          if (qSub) qSub.textContent = `내 색칠: ${state.myPaintCount}개 (크기 증가 없음)`;
+        }
         elMode2Quest.classList.remove('hidden');
       } else {
         elMode2Quest.classList.add('hidden');
       }
 
-      if (!state.connected || screen < 8 || state.phase !== 'playing') {
+      if (!isPlaying) {
         elMatchHud.classList.add('hidden');
         return;
       }
@@ -1159,7 +2055,9 @@
       elMatchHud.classList.remove('hidden');
       const mode = state.selectedMode || findMode(state.selectedModeId) || state.modes[0];
       const isBattle = mode && mode.id === 'eat_battle';
-      elModeChip.className = 'mp-mode-chip' + (isBattle ? ' battle' : '');
+      const isSurvival = mode && mode.id === 'survival';
+      const isPaint = mode && mode.id === 'color_paint';
+      elModeChip.className = 'mp-mode-chip' + (isBattle ? ' battle' : isSurvival ? ' survival' : isPaint ? ' paint' : '');
       elModeChip.textContent = mode ? `${mode.icon} ${mode.shortName}` : '🧸 클래식';
 
       const remMs = state.matchEndsAtMs ? Math.max(0, state.matchEndsAtMs - serverNow()) : 0;
@@ -1170,6 +2068,19 @@
           ? ` · 🛡️ ${Math.ceil((state.myShieldUntilMs - serverNow()) / 1000)}s`
           : '';
         elHudExtra.textContent = `젤리들을 먹어치우세요! · ⚔️ ${state.myKills}킬 · 🏃 이속 ${state.currentSpeedPct}%${shieldRem}`;
+      } else if (isSurvival) {
+        const sv = state.survival;
+        const aliveCount = sv ? sv.aliveCount : state.players.filter((p) => p.alive !== false).length;
+        const speedTier = sv ? (sv.speedTier + 1) : 1;
+        const lvTxt = state.survivalLocal.alive
+          ? `Lv.${state.survivalLocal.level} (${state.survivalLocal.progress}/2)`
+          : '💀 탈락(관전)';
+        elHudExtra.textContent = `생존 ${aliveCount}명 · ${lvTxt} · ⚡속도 ${speedTier}단계`;
+      } else if (isPaint) {
+        const cp = state.colorPaint;
+        const total = cp ? cp.totalJellies : 0;
+        const topScore = cp && cp.scores && cp.scores[0] ? ` · 1위 ${cp.scores[0].playerName}(${cp.scores[0].count})` : '';
+        elHudExtra.textContent = `내 색칠 ${state.myPaintCount}/${total}개${topScore}`;
       } else if (state.targetColor && state.targetScaleLevel) {
         const cinfo = COLOR_MAP[state.targetColor] || { label: state.targetColor };
         elHudExtra.textContent = `목표 ${cinfo.label} Lv.${state.targetScaleLevel}`;
@@ -1185,8 +2096,16 @@
       elChatUsersCount.textContent = state.roomUsers.length > 0 ? `전체 ${state.roomUsers.length}명` : '';
 
       const isBattle = state.selectedModeId === 'eat_battle';
+      const isSurvival = state.selectedModeId === 'survival';
+      const isPaint = state.selectedModeId === 'color_paint';
       if (isBattle) {
         elGoalMini.textContent = '⚔️ 젤리들을 먹어치우세요!';
+      } else if (isSurvival) {
+        const aliveCnt = state.survival ? state.survival.aliveCount : state.players.filter((p) => p.alive !== false).length;
+        elGoalMini.textContent = `🍪 생존자 ${aliveCnt}명 · 최후의 1인 우승`;
+      } else if (isPaint) {
+        const total = state.colorPaint ? state.colorPaint.totalJellies : 0;
+        elGoalMini.textContent = `🎨 곰돌이 색채우기 (총 ${total}마리)`;
       } else if (state.targetColor && state.targetScaleLevel) {
         const info = COLOR_MAP[state.targetColor] || { label: state.targetColor };
         elGoalMini.textContent = `목표 ${info.label} Lv.${state.targetScaleLevel}`;
@@ -1201,6 +2120,16 @@
           state.myKills = p.kills || 0;
           state.myEatenUntilMs = p.eatenUntilMs || 0;
           state.myShieldUntilMs = p.shieldUntilMs || 0;
+          state.myPaintCount = p.paintCount || 0;
+          if (typeof p.assignedR === 'number' && typeof p.assignedG === 'number' && typeof p.assignedB === 'number') {
+            state.myAssignedColor = { r: p.assignedR, g: p.assignedG, b: p.assignedB };
+          }
+          if (isSurvival && state.phase === 'playing') {
+            state.survivalLocal.level = p.scaleLevel || 1;
+            state.survivalLocal.scale = p.scale || 2;
+            state.survivalLocal.progress = p.survivalProgress || 0;
+            if (p.alive === false) state.survivalLocal.alive = false;
+          }
         }
         const row = document.createElement('div');
         row.className = 'mp-player-row' + (isMe ? ' me' : '');
@@ -1210,7 +2139,10 @@
 
         const dot = document.createElement('span');
         dot.className = 'mp-player-color';
-        dot.style.background = `rgb(${p.r},${p.g},${p.b})`;
+        const dotR = typeof p.assignedR === 'number' ? p.assignedR : p.r;
+        const dotG = typeof p.assignedG === 'number' ? p.assignedG : p.g;
+        const dotB = typeof p.assignedB === 'number' ? p.assignedB : p.b;
+        dot.style.background = `rgb(${dotR},${dotG},${dotB})`;
 
         const name = document.createElement('span');
         name.className = 'mp-player-name';
@@ -1222,7 +2154,7 @@
         const meta = document.createElement('span');
         meta.className = 'mp-player-meta';
         let distText = '';
-        if (!isMe && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
+        if (!isMe && !isSurvival && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
           try {
             const myPos = window.__jellyDebug.getPlayerPos();
             distText = ` · ${Math.round(Math.hypot(p.x - myPos.x, p.z - myPos.z))}m`;
@@ -1230,6 +2162,10 @@
         }
         if (isBattle) {
           meta.textContent = `⚔️${p.kills || 0} · Lv.${p.scaleLevel}${distText}`;
+        } else if (isSurvival) {
+          meta.textContent = p.alive === false ? '💀 탈락' : `🍪 생존 · Lv.${p.scaleLevel}`;
+        } else if (isPaint) {
+          meta.textContent = `🎨 ${p.paintCount || 0}개${distText}`;
         } else if (p.cleared && p.clearRank > 0) {
           meta.innerHTML = `<span class="mp-player-rank">🏆 ${p.clearRank}등</span>`;
         } else {
@@ -1536,11 +2472,21 @@
         if (state.renderedOverlayPhase !== 'ended') {
           state.renderedOverlayPhase = 'ended';
           const top = state.players[0];
+          const winName = state.winnerName || (top ? top.name : null);
+          let detail = '';
+          if (state.selectedModeId === 'color_paint' && top) {
+            detail = `🎨 ${top.paintCount || 0}마리 색칠 달성!`;
+          } else if (state.selectedModeId === 'survival' && winName) {
+            detail = '🍪 최후의 1인 생존 우승!';
+          } else if (state.selectedModeId === 'eat_battle' && top) {
+            detail = `⚔️ ${top.kills || 0}킬 달성!`;
+          }
           elMatchOverlay.className = 'mp-match-overlay';
           elMatchOverlay.innerHTML = `
             <div class="mp-stage-card">
               <span class="mp-stage-badge">🏁 라운드 종료</span>
-              <h2 class="mp-stage-title">${top ? `🏆 1위: ${top.name}` : '라운드 종료!'}</h2>
+              <h2 class="mp-stage-title">${winName ? `🏆 우승: ${winName}` : '라운드 종료!'}</h2>
+              ${detail ? `<p class="mp-stage-sub" style="margin-bottom:4px;color:#fde68a;font-weight:700">${detail}</p>` : ''}
               <p class="mp-stage-sub" id="mp-end-sub">${remSec}초 후 다음 라운드 대기실로 이동합니다...</p>
             </div>
           `;
@@ -1665,13 +2611,43 @@
       }
       if (Array.isArray(msg.rouletteTickets)) state.rouletteTickets = msg.rouletteTickets;
       if (typeof msg.winningTicketIndex === 'number') state.winningTicketIndex = msg.winningTicketIndex;
+      if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
+      if (msg.survival !== undefined) state.survival = msg.survival;
+      if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
 
       // Reset bear to Lv.1 white when new match transitions into playing
       if (prevPhase !== 'playing' && state.phase === 'playing') {
         state.myKills = 0;
         state.myEatenUntilMs = 0;
+        state.myPaintCount = 0;
+        state.winnerName = null;
         state.clearSent = false;
+        state.survivalKeys.clear();
+        state.survivalLocal.alive = true;
+        state.survivalLocal.x = 0;
+        state.survivalLocal.y = 0.5;
+        state.survivalLocal.z = 0;
+        state.survivalLocal.yaw = Math.PI * 0.25;
+        state.survivalLocal.level = 1;
+        state.survivalLocal.scale = 2.0;
+        state.survivalLocal.progress = 0;
+        state.survivalLocal.vy = 0;
+        state.survivalLocal.grounded = true;
+        state.survivalLocal.fallSentAtMs = performance.now();
+        state.survivalLocal.initialized = false;
         triggerLocalBearReset();
+      }
+      if (state.phase === 'waiting') {
+        state.survival = null;
+        state.colorPaint = null;
+        state.paintJellyVisuals.clear();
+        state.myAssignedColor = null;
+        state.myPaintCount = 0;
+        state.winnerName = null;
+        state.survivalKeys.clear();
+        bridgeFlags.hideOriginalJellies = false;
+        bridgeFlags.forcePlayerColor = null;
+        bridgeFlags.paintJellies = null;
       }
     }
 
@@ -1680,7 +2656,23 @@
       state.players = players;
       const seen = new Set();
       for (const p of players) {
-        if (p.id === state.myId) continue;
+        if (p.id === state.myId) {
+          // Initialize survival spawn position from server on match start
+          if (state.phase === 'playing' && state.selectedModeId === 'survival' && !state.survivalLocal.initialized) {
+            state.survivalLocal.x = p.x || 0;
+            state.survivalLocal.y = typeof p.y === 'number' ? p.y : 0.5;
+            state.survivalLocal.z = p.z || 0;
+            state.survivalLocal.vy = 0;
+            state.survivalLocal.yaw = Math.PI * 0.25; // face toward isometric camera initially
+            state.survivalLocal.level = p.scaleLevel || 1;
+            state.survivalLocal.scale = p.scale || 2.0;
+            state.survivalLocal.alive = p.alive !== false;
+            state.survivalLocal.camTargetX = state.survivalLocal.x;
+            state.survivalLocal.camTargetZ = state.survivalLocal.z;
+            state.survivalLocal.initialized = true;
+          }
+          continue;
+        }
         seen.add(p.id);
         let av = state.avatars.get(p.id);
         if (!av) {
@@ -1698,6 +2690,8 @@
             kills: p.kills || 0,
             eatenUntilMs: p.eatenUntilMs || 0,
             shieldUntilMs: p.shieldUntilMs || 0,
+            alive: p.alive !== false,
+            paintCount: p.paintCount || 0,
             animOffset: Math.random() * 5,
           };
           state.avatars.set(p.id, av);
@@ -1717,6 +2711,8 @@
           av.kills = p.kills || 0;
           av.eatenUntilMs = p.eatenUntilMs || 0;
           av.shieldUntilMs = p.shieldUntilMs || 0;
+          av.alive = p.alive !== false;
+          av.paintCount = p.paintCount || 0;
         }
       }
       for (const id of Array.from(state.avatars.keys())) {
@@ -1743,6 +2739,14 @@
       state.selectedMode = null;
       state.myEatenUntilMs = 0;
       state.myShieldUntilMs = 0;
+      state.survival = null;
+      state.colorPaint = null;
+      state.myAssignedColor = null;
+      state.myPaintCount = 0;
+      state.winnerName = null;
+      state.survivalKeys.clear();
+      bridgeFlags.hideOriginalJellies = false;
+      bridgeFlags.forcePlayerColor = null;
     }
 
     function connectToSelectedServer() {
@@ -1882,8 +2886,62 @@
                 state.myReady = !!(state.myId && msg.readyPlayerIds.includes(state.myId));
               }
               if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
+              if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
+              if (msg.survival !== undefined) state.survival = msg.survival;
+              if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
             }
             if (Array.isArray(msg.players)) syncSnapshot(msg.players);
+            break;
+
+          case 'survival_respawn':
+            if (msg.content) {
+              appendChat('', msg.content, true);
+              showToast(msg.content);
+            }
+            if (msg.playerId === state.myId) {
+              state.survivalLocal.x = typeof msg.x === 'number' ? msg.x : 0;
+              state.survivalLocal.y = typeof msg.y === 'number' ? msg.y : 2.0;
+              state.survivalLocal.z = typeof msg.z === 'number' ? msg.z : 0;
+              state.survivalLocal.vy = 0;
+              state.survivalLocal.grounded = false;
+              state.survivalLocal.level = msg.scaleLevel || 1;
+              state.survivalLocal.scale = msg.scale || 2.0;
+              state.survivalLocal.respawnFlashUntilMs = serverNow() + 1800;
+            }
+            break;
+
+          case 'survival_eliminated':
+            if (msg.content) {
+              appendChat('', msg.content, true);
+              showToast(msg.content);
+            }
+            if (msg.playerId === state.myId) {
+              state.survivalLocal.alive = false;
+              state.survivalKeys.clear();
+            }
+            break;
+
+          case 'survival_jelly_eaten':
+            if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+              state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: 'rgba(251, 191, 36, 0.9)' });
+            }
+            if (msg.playerId === state.myId && typeof msg.scaleLevel === 'number') {
+              state.survivalLocal.level = msg.scaleLevel;
+              if (typeof msg.scale === 'number') state.survivalLocal.scale = msg.scale;
+            }
+            if (msg.content) {
+              appendChat('', msg.content, true);
+              showToast(msg.content);
+            }
+            break;
+
+          case 'jelly_painted':
+            if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+              const col = (typeof msg.r === 'number' && typeof msg.g === 'number' && typeof msg.b === 'number')
+                ? `rgba(${msg.r}, ${msg.g}, ${msg.b}, 0.92)`
+                : 'rgba(168, 85, 247, 0.9)';
+              state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: col });
+            }
             break;
 
           case 'jelly_eaten':
@@ -2065,25 +3123,195 @@
 
     function sendCurrentStateNow() {
       if (!state.connected) return;
+      // Mode 3 (Survival) sends local survival arena character state
+      if (state.phase === 'playing' && state.selectedModeId === 'survival') {
+        const sl = state.survivalLocal;
+        state.lastSendAt = performance.now();
+        sendJson({
+          type: 'state',
+          x: sl.x, y: sl.y, z: sl.z,
+          yaw: sl.yaw,
+          scale: sl.scale || 2,
+          scaleLevel: sl.level || 1,
+          r: sl.r, g: sl.g, b: sl.b,
+          anim: sl.anim || 'idle',
+          score: 0,
+          cleared: false,
+        });
+        return;
+      }
+
       const dbg = window.__jellyDebug;
       if (!dbg || typeof dbg.getStatus !== 'function' || typeof dbg.getPlayerPos !== 'function') return;
       const status = dbg.getStatus();
       const pos = dbg.getPlayerPos();
       const vis = typeof dbg.getPlayerVisual === 'function' ? dbg.getPlayerVisual() : { mode: 0 };
       const anim = status.outcome === 1 || status.outcome === 3 ? 'fail' : vis.mode === 2 ? 'jump' : vis.mode === 1 ? 'move' : 'idle';
-      const rc = status.renderedColor || { r: 255, g: 255, b: 255 };
+      const isPaint = state.phase === 'playing' && state.selectedModeId === 'color_paint';
+      const rc = (isPaint && state.myAssignedColor) ? state.myAssignedColor : (status.renderedColor || { r: 255, g: 255, b: 255 });
       state.lastSendAt = performance.now();
       sendJson({
         type: 'state',
         x: pos.x, y: pos.y, z: pos.z,
         yaw: cameraCapture.hasPlayerYaw ? cameraCapture.playerYaw : state.fallbackYaw,
-        scale: status.modelScale || 2,
-        scaleLevel: status.level || 1,
+        scale: isPaint ? 2 : (status.modelScale || 2),
+        scaleLevel: isPaint ? 1 : (status.level || 1),
         r: Math.round(rc.r), g: Math.round(rc.g), b: Math.round(rc.b),
         anim,
-        score: status.score || 0,
+        score: isPaint ? (state.myPaintCount * 100) : (status.score || 0),
         cleared: status.outcome === 2,
       });
+    }
+
+    function applyMode4PaintLocks(status) {
+      const inMode4Playing = state.connected && state.phase === 'playing' && state.selectedModeId === 'color_paint';
+      bridgeFlags.hideOriginalJellies = inMode4Playing;
+
+      // Prevent original single-player timer (status.remaining) from hitting 0 and triggering sudden death
+      // during waiting/voting/roulette/countdown or non-classic modes (Modes 2, 3, 4)
+      if (state.connected && status) {
+        const protectTimer = state.phase !== 'playing' || state.selectedModeId !== 'classic';
+        if (protectTimer) {
+          const serverRemSec = state.matchEndsAtMs ? Math.max(20, (state.matchEndsAtMs - serverNow()) / 1000) : 150;
+          if (typeof status.remaining === 'number' && status.remaining < 18) {
+            status.remaining = serverRemSec;
+          }
+          if (inMode4Playing && status.outcome !== 0) {
+            status.outcome = 0;
+            status.failAnimationTime = 0;
+          }
+        }
+      }
+
+      if (inMode4Playing && state.myAssignedColor) {
+        const c = state.myAssignedColor;
+        bridgeFlags.forcePlayerColor = [c.r / 255, c.g / 255, c.b / 255];
+        if (status) {
+          // 곰돌이에게 닿아도 몸집이 커지지 않도록 고정 & 고유 색 유지
+          status.absorbedSinceGrowth = 0;
+          status.level = 1;
+          status.modelScale = 2;
+          status.cameraSize = 9;
+          status.renderedColor = { r: c.r, g: c.g, b: c.b };
+          status.systemColor = { r: c.r, g: c.g, b: c.b };
+          status.judgedColor = { r: c.r, g: c.g, b: c.b };
+        }
+      } else {
+        bridgeFlags.forcePlayerColor = null;
+      }
+    }
+
+    function stepSurvivalPhysics(dt, nowMs, sNow) {
+      const sv = state.survival;
+      const sl = state.survivalLocal;
+      if (!sv) return;
+
+      const tiles = Array.isArray(sv.tiles) ? sv.tiles : [];
+      const jellies = Array.isArray(sv.jellies) ? sv.jellies : [];
+      const tileSize = sv.tileSize || 10.0;
+      const halfTile = tileSize * 0.5 + 0.55; // forgiving foot radius
+      const floorY = sv.floorY || 0;
+
+      // Match original game's exact isometric camera direction: offset (-48.72, 60, -48.72) in WebGL space
+      // Forward on XZ plane from eye (-1, -1) toward target (0, 0) is (+0.707, +0.707)
+      // Right on XZ plane is (-0.707, +0.707)
+      if (sl.alive) {
+        let ax = 0, az = 0;
+        if (state.survivalKeys.has('KeyW') || state.survivalKeys.has('ArrowUp')) az += 1;
+        if (state.survivalKeys.has('KeyS') || state.survivalKeys.has('ArrowDown')) az -= 1;
+        if (state.survivalKeys.has('KeyA') || state.survivalKeys.has('ArrowLeft')) ax -= 1;
+        if (state.survivalKeys.has('KeyD') || state.survivalKeys.has('ArrowRight')) ax += 1;
+
+        const len = Math.hypot(ax, az);
+        const speed = 15.0;
+        if (len > 0.01) {
+          ax /= len; az /= len;
+          const cos45 = 0.70710678;
+          const wx = az * cos45 - ax * cos45;
+          const wz = az * cos45 + ax * cos45;
+          sl.x += wx * speed * dt;
+          sl.z += wz * speed * dt;
+          sl.yaw = Math.atan2(wx, wz) + Math.PI; // Heart Bear front faces -Z in local space
+        }
+
+        // Jump
+        if (state.survivalKeys.has('Space') && sl.grounded) {
+          sl.vy = 13.0;
+          sl.grounded = false;
+        }
+
+        const prevY = sl.y;
+        sl.vy = Math.max(-48, sl.vy - 28.0 * dt);
+        sl.y += sl.vy * dt;
+
+        // Check if standing over any non-gone biscuit tile
+        let overSolid = false;
+        for (let i = 0; i < tiles.length; i++) {
+          const t = tiles[i];
+          if (t.state === 'gone') continue;
+          if (Math.abs(sl.x - t.x) <= halfTile && Math.abs(sl.z - t.z) <= halfTile) {
+            overSolid = true;
+            break;
+          }
+        }
+
+        if (overSolid && sl.vy <= 0 && prevY >= floorY - 0.85 && sl.y <= floorY) {
+          sl.y = floorY;
+          sl.vy = 0;
+          sl.grounded = true;
+        } else if (!overSolid || sl.y > floorY + 0.05) {
+          sl.grounded = false;
+        }
+
+        sl.anim = !sl.grounded ? 'jump' : (len > 0.01 ? 'move' : 'idle');
+
+        // Fall check -> only triggers when player plunges into the milk sea death zone below (y <= -12.5)
+        if (sl.y <= floorY - 12.5 && nowMs - sl.fallSentAtMs > 1500) {
+          sl.fallSentAtMs = nowMs;
+          sendJson({ type: 'survival_fall' });
+        }
+
+        // Static jelly eat check (cannot eat falling jellies or jellies on gone tiles)
+        const eatR = 1.65 + (sl.scale || 2) * 0.42;
+        const eatRSq = eatR * eatR;
+        for (let i = 0; i < jellies.length; i++) {
+          const j = jellies[i];
+          if (j.falling) continue;
+          const dx = sl.x - j.x;
+          const dz = sl.z - j.z;
+          const dy = Math.abs(sl.y - j.y);
+          if (dy <= 3.5 && (dx * dx + dz * dz) <= eatRSq) {
+            sendJson({ type: 'survival_eat_jelly', jellyId: j.id });
+          }
+        }
+      }
+
+      // Smooth orthographic follow camera matching original game's exact isometric angle & scale
+      let targetX = sl.x;
+      let targetZ = sl.z;
+      if (!sl.alive) {
+        for (const av of state.avatars.values()) {
+          if (av.alive !== false) {
+            targetX = av.cx;
+            targetZ = av.cz;
+            break;
+          }
+        }
+      }
+      const camLerp = 1 - Math.exp(-9 * dt);
+      sl.camTargetX += (targetX - sl.camTargetX) * camLerp;
+      sl.camTargetZ += (targetZ - sl.camTargetZ) * camLerp;
+
+      const eye = [sl.camTargetX - 48.72, 60.0, sl.camTargetZ - 48.72];
+      const look = [sl.camTargetX, floorY, sl.camTargetZ];
+      const aspect = Math.max(0.5, (gameCanvas.width || 1280) / Math.max(1, gameCanvas.height || 720));
+      const orthoSize = 11.5 + Math.max(0, (sl.level || 1) - 1) * 1.1;
+      const proj = mat4Ortho(-orthoSize * aspect, orthoSize * aspect, -orthoSize, orthoSize, 1.0, 260.0);
+      const view = mat4LookAt(eye, look, [0, 1, 0]);
+      state.survivalVp.set(mat4Mul(proj, view));
+      state.survivalCamPos[0] = eye[0];
+      state.survivalCamPos[1] = eye[1];
+      state.survivalCamPos[2] = eye[2];
     }
 
     function applyMode2InverseSpeed(status) {
@@ -2115,6 +3343,7 @@
       const pos = dbg.getPlayerPos();
 
       applyMode2InverseSpeed(status);
+      applyMode4PaintLocks(status);
 
       if (screen >= 6 && !state.inStageFlow) {
         state.inStageFlow = true;
@@ -2170,7 +3399,7 @@
       state.prevScreen = screen;
     }
 
-    function draw2DOverlay(nowMs, showWorld, sNow) {
+    function draw2DOverlay(nowMs, showWorld, sNow, activeVp, isSurvivalView) {
       if (!ctx2d) return;
       const w = gameCanvas.width || 1, h = gameCanvas.height || 1;
       if (hudOverlay.width !== w || hudOverlay.height !== h) {
@@ -2178,7 +3407,7 @@
         hudOverlay.height = h;
       }
       ctx2d.clearRect(0, 0, w, h);
-      if (!showWorld || !cameraCapture.valid) return;
+      if (!showWorld || !activeVp) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
@@ -2186,12 +3415,13 @@
         const ring = state.eatRings[i];
         const age = (nowMs - ring.born) / 650;
         if (age >= 1) { state.eatRings.splice(i, 1); continue; }
-        const pt = projectWorldToScreen(cameraCapture.vp, ring.x, ring.y + 0.6, ring.z, w, h);
+        const pt = projectWorldToScreen(activeVp, ring.x, ring.y + 0.6, ring.z, w, h);
         if (!pt) continue;
         ctx2d.save();
         ctx2d.beginPath();
         ctx2d.arc(pt.x, pt.y, (10 + age * 28) * dpr, 0, Math.PI * 2);
-        ctx2d.strokeStyle = `rgba(255, 226, 130, ${(1 - age) * 0.85})`;
+        ctx2d.strokeStyle = ring.color || `rgba(255, 226, 130, ${(1 - age) * 0.85})`;
+        ctx2d.globalAlpha = Math.max(0, 1 - age);
         ctx2d.lineWidth = 3 * dpr;
         ctx2d.stroke();
         ctx2d.restore();
@@ -2204,14 +3434,18 @@
       ctx2d.font = `700 ${fontSize}px Pretendard, system-ui, sans-serif`;
 
       const dbg = window.__jellyDebug;
-      const myPos = dbg && typeof dbg.getPlayerPos === 'function' ? dbg.getPlayerPos() : null;
+      const myPos = isSurvivalView
+        ? state.survivalLocal
+        : (dbg && typeof dbg.getPlayerPos === 'function' ? dbg.getPlayerPos() : null);
       const myStatus = dbg && typeof dbg.getStatus === 'function' ? dbg.getStatus() : null;
       const isBattle = state.phase === 'playing' && state.selectedModeId === 'eat_battle';
+      const isPaint = state.phase === 'playing' && state.selectedModeId === 'color_paint';
 
       for (const av of state.avatars.values()) {
         if (av.eatenUntilMs > sNow) continue;
+        if (isSurvivalView && av.alive === false) continue;
         const headY = av.cy + Math.max(1.5, av.cscale * 1.15);
-        const pt = projectWorldToScreen(cameraCapture.vp, av.cx, headY, av.cz, w, h);
+        const pt = projectWorldToScreen(activeVp, av.cx, headY, av.cz, w, h);
 
         const margin = 36 * dpr;
         const isOffScreen = !pt || pt.x < margin || pt.x > w - margin || pt.y < margin || pt.y > h - margin;
@@ -2274,7 +3508,9 @@
 
         const label = av.cleared && av.clearRank > 0
           ? `🏆 ${av.clearRank}등 ${av.name}`
-          : `${av.name} Lv.${av.scaleLevel}${battleTag}`;
+          : isPaint
+            ? `${av.name} 🎨${av.paintCount || 0}`
+            : `${av.name} Lv.${av.scaleLevel}${battleTag}`;
         const metrics = ctx2d.measureText(label);
         const padX = 10 * dpr, dotR = 4 * dpr;
         const boxW = metrics.width + padX * 2 + dotR * 2 + 6 * dpr;
@@ -2325,16 +3561,57 @@
 
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
-      const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
       const sNow = serverNow();
+      const isSurvivalView = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
+      const isPaintView = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'color_paint';
+
+      // Smoothly interpolate Mode 4 (Color Paint) wandering jellies & pass them to #gl-canvas depth-tested renderer
+      if (isPaintView && state.colorPaint && Array.isArray(state.colorPaint.jellies)) {
+        const pLerp = 1 - Math.exp(-14 * dt);
+        const seenIds = new Set();
+        const renderList = [];
+        for (const pj of state.colorPaint.jellies) {
+          seenIds.add(pj.id);
+          let v = state.paintJellyVisuals.get(pj.id);
+          if (!v) {
+            v = { cx: pj.x, cy: pj.y, cz: pj.z, cyaw: pj.yaw || 0, r: pj.r, g: pj.g, b: pj.b, walking: !!pj.walking };
+            state.paintJellyVisuals.set(pj.id, v);
+          } else {
+            v.cx += (pj.x - v.cx) * pLerp;
+            v.cy += (pj.y - v.cy) * pLerp;
+            v.cz += (pj.z - v.cz) * pLerp;
+            let dy = (pj.yaw || 0) - v.cyaw;
+            while (dy > Math.PI) dy -= Math.PI * 2;
+            while (dy < -Math.PI) dy += Math.PI * 2;
+            v.cyaw += dy * pLerp;
+            v.r = pj.r; v.g = pj.g; v.b = pj.b;
+            v.walking = !!pj.walking;
+          }
+          renderList.push(v);
+        }
+        for (const id of Array.from(state.paintJellyVisuals.keys())) {
+          if (!seenIds.has(id)) state.paintJellyVisuals.delete(id);
+        }
+        bridgeFlags.paintJellies = renderList;
+      } else {
+        bridgeFlags.paintJellies = null;
+      }
 
       bearRenderer.syncSize(gameCanvas);
-      if (showWorld && state.avatars.size > 0) {
-        bearRenderer.render(state.avatars, cameraCapture.vp, cameraCapture.pos, nowMs / 1000, sNow);
+      if (isSurvivalView) {
+        stepSurvivalPhysics(dt, nowMs, sNow);
+        bearRenderer.renderSurvivalArena(state.survival, state.survivalLocal, state.avatars, state.survivalVp, state.survivalCamPos, nowMs / 1000, sNow);
+        draw2DOverlay(nowMs, true, sNow, state.survivalVp, true);
       } else {
-        bearRenderer.clear();
+        const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
+        // Mode 4 jellies are now depth-tested natively inside #gl-canvas; #mp-gl-overlay only renders remote player bears
+        if (showWorld && state.avatars.size > 0) {
+          bearRenderer.render(state.avatars, cameraCapture.vp, cameraCapture.pos, nowMs / 1000, sNow, null);
+        } else {
+          bearRenderer.clear();
+        }
+        draw2DOverlay(nowMs, showWorld, sNow, cameraCapture.valid ? cameraCapture.vp : null, false);
       }
-      draw2DOverlay(nowMs, showWorld, sNow);
 
       requestAnimationFrame(tick);
     }

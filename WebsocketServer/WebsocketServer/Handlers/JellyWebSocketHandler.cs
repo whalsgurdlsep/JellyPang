@@ -183,6 +183,14 @@ public sealed class JellyWebSocketHandler
                 _jellyService.HandleJellyEat(client.Id, payload.X, payload.Y, payload.Z, cancellationToken);
                 break;
 
+            case "survival_fall":
+                await _jellyService.HandleSurvivalFallAsync(client.Id, cancellationToken);
+                break;
+
+            case "survival_eat_jelly":
+                await _jellyService.HandleSurvivalEatJellyAsync(client.Id, payload.JellyId, cancellationToken);
+                break;
+
             case "cleared":
                 await _jellyService.HandlePlayerClearedAsync(client.Id, payload.Stars, payload.ClearTime, cancellationToken);
                 break;
