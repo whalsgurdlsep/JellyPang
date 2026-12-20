@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#0d0705" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Jelly Game</title>
+    <script type="module" crossorigin src="/assets/index-D__A9LPx.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BYlXXEUU.css">
+  </head>
+  <body>
+    <canvas id="gl-canvas"></canvas>
+    <div id="boot-overlay">
+      <div class="boot-card">
+        <div id="boot-status" class="boot-status">로딩중</div>
+        <div class="boot-track"><div id="boot-bar" class="boot-bar"></div></div>
+        <button id="boot-retry" class="boot-retry hidden" type="button">페이지 새로고침</button>
+      </div>
+    </div>
+    <div id="rotate-overlay" class="rotate-overlay hidden">
+      <div class="rotate-card">
+        <div class="rotate-phone-icon" aria-hidden="true"></div>
+        <div class="rotate-title">가로 화면으로 돌려주세요</div>
+        <div id="rotate-hint" class="rotate-hint">휴대폰을 가로로 눕히면 화면이 자동으로 맞춰집니다.</div>
+        <div class="rotate-actions">
+          <button id="rotate-landscape-btn" class="rotate-btn primary" type="button">전체화면 · 가로 전환</button>
+          <button id="rotate-dismiss-btn" class="rotate-btn" type="button">세로로 계속하기</button>
+        </div>
+      </div>
+    </div>
+    <div id="mobile-controls" class="mobile-controls hidden">
+      <button id="mobile-fullscreen-btn" class="mobile-fs-btn hidden" type="button">전체화면 · 가로고정</button>
+      <div id="mobile-dpad" class="mobile-dpad" aria-label="이동 방향키">
+        <div class="dpad-key dpad-up" data-dir="up">▲</div>
+        <div class="dpad-key dpad-left" data-dir="left">◀</div>
+        <div class="dpad-hub"></div>
+        <div class="dpad-key dpad-right" data-dir="right">▶</div>
+        <div class="dpad-key dpad-down" data-dir="down">▼</div>
+      </div>
+      <button id="mobile-jump" class="mobile-jump" type="button" aria-label="점프">
+        <span class="jump-en">JUMP</span>
+        <span class="jump-ko">점프</span>
+      </button>
+    </div>
+    <div id="perf-hud" class="perf-hud hidden"></div>
+  </body>
+</html>

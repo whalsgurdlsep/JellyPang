@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Circle Arena - .NET WebSocket Game</title>
+  <link rel="stylesheet" href="game.css" />
+</head>
+<body>
+  <!-- 전체 화면 게임 캔버스 -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- 입장 모달 -->
+  <div id="join-overlay" class="overlay">
+    <div class="modal-card">
+      <div class="logo-row">
+        <div class="logo-circle"></div>
+        <div>
+          <h1>Circle Arena</h1>
+          <p class="subtitle">작은 네모를 먹어 커지고, 작은 플레이어를 잡아먹으세요!</p>
+        </div>
+      </div>
+
+      <form id="join-form" class="join-form">
+        <label class="field">
+          <span>닉네임</span>
+          <input id="nickname-input" type="text" maxlength="16" placeholder="닉네임 입력 (예: 동그라미)" autocomplete="off" required />
+        </label>
+
+        <div class="field">
+          <span>원 색상</span>
+          <div id="color-picker" class="color-picker"></div>
+        </div>
+
+        <button type="submit" class="btn-primary">게임 참가</button>
+      </form>
+
+      <div class="controls-hint">
+        <span><strong>마우스</strong> 또는 <strong>WASD / 방향키</strong>로 이동</span>
+        <span><strong>Enter</strong>로 인게임 채팅</span>
+      </div>
+
+      <div class="modal-footer">
+        <a href="/chat.html" class="subtle-link">단독 채팅방으로 이동 →</a>
+      </div>
+      <p id="join-error" class="error-text" hidden></p>
+    </div>
+  </div>
+
+  <!-- 게임 오버(먹힘) 모달 -->
+  <div id="gameover-overlay" class="overlay" hidden>
+    <div class="modal-card gameover-card">
+      <div class="gameover-badge">ELIMINATED</div>
+      <h2 id="gameover-title">먹혔습니다!</h2>
+      <p id="gameover-killer" class="subtitle"></p>
+
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span>최종 크기</span>
+          <strong id="stat-mass">0</strong>
+        </div>
+        <div class="stat-box">
+          <span>처치 수</span>
+          <strong id="stat-kills">0</strong>
+        </div>
+      </div>
+
+      <button id="respawn-btn" type="button" class="btn-primary">다시 참가 (Respawn)</button>
+    </div>
+  </div>
+
+  <!-- 인게임 HUD -->
+  <div id="hud" class="hud" hidden>
+    <!-- 좌상단: 내 상태 -->
+    <div class="hud-panel hud-me">
+      <div class="hud-me-row">
+        <span class="status-dot" id="ws-dot"></span>
+        <strong id="hud-name">-</strong>
+        <span class="pill" id="hud-players">0명</span>
+      </div>
+      <div class="hud-stats">
+        <span>크기 <strong id="hud-mass">25</strong></span>
+        <span>처치 <strong id="hud-kills">0</strong></span>
+      </div>
+    </div>
+
+    <!-- 상단 중앙: 킬 피드 -->
+    <div id="kill-feed" class="kill-feed"></div>
+
+    <!-- 우상단: 리더보드 -->
+    <div class="hud-panel hud-leaderboard">
+      <div class="panel-title">순위 (TOP)</div>
+      <ol id="leaderboard-list" class="leaderboard-list"></ol>
+    </div>
+
+    <!-- 좌하단: 인게임 채팅 -->
+    <div class="hud-panel hud-chat">
+      <div id="chat-log" class="chat-log"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" type="text" maxlength="300" placeholder="Enter로 채팅 입력..." autocomplete="off" />
+      </form>
+    </div>
+
+    <!-- 우하단: 미니맵 -->
+    <div class="hud-panel hud-minimap">
+      <canvas id="minimap-canvas" width="150" height="150"></canvas>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

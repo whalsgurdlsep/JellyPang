@@ -1,0 +1,31 @@
+# Normalize text line endings
+* text=auto
+
+*.cs text eol=crlf
+*.csproj text eol=crlf
+*.sln text eol=crlf
+*.json text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.webmanifest text eol=lf
+
+# Binary game assets & media (never transform line endings)
+*.jgmpak binary
+*.jgm binary
+*.rgba16fz binary
+*.webp binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.svg binary
+*.m4a binary
+*.mp3 binary
+*.wav binary
+*.otf binary
+*.ttf binary
+*.woff2 binary
+*.fbx binary

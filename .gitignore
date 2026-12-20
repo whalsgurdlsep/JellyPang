@@ -1,0 +1,28 @@
+# .NET / Visual Studio
+**/bin/
+**/obj/
+**/.vs/
+*.user
+*.suo
+*.sln.docstates
+*.cache
+
+# Node / Vite
+**/node_modules/
+**/.vite-jellyv2-cache/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Legacy nested game copy & archives (keep outer JellyGameWeb-main/ and WebsocketServer/WebsocketServer/jelly-v2-dist/)
+WebsocketServer/WebsocketServer/JellyGameWeb-main/
+WebsocketServer/WebsocketServer/JellygameWeb-main/
+**/*.zip
+
+# Personal work notes (optional: remove line below if you want to commit it)
+WebsocketServer/WebsocketServer/AntigravityMemo.csv
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini

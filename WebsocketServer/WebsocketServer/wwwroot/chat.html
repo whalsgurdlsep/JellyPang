@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>.NET WebSocket Chat</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 입장 화면 -->
+  <div id="join-screen" class="join-screen">
+    <div class="join-card">
+      <div class="brand-badge">WS</div>
+      <h1>젤리팡 통합 서버 채팅</h1>
+      <p class="subtitle">게임 서버(무대)와 통합된 채널입니다. 같은 서버의 게임 플레이어와 실시간 대화할 수 있습니다.</p>
+      <form id="join-form" class="join-form">
+        <label class="field">
+          <span>닉네임</span>
+          <input id="nickname-input" type="text" maxlength="20" placeholder="예: 홍길동" autocomplete="off" required />
+        </label>
+        <label class="field">
+          <span>접속 서버 (무대)</span>
+          <input id="room-input" type="text" maxlength="24" value="server-1" placeholder="server-1" autocomplete="off" />
+        </label>
+        <button type="submit" class="btn-primary">서버 접속하기</button>
+      </form>
+      <p id="join-error" class="error-text" hidden></p>
+    </div>
+  </div>
+
+  <!-- 메인 채팅 화면 -->
+  <div id="chat-screen" class="chat-layout" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-title">
+          <span class="dot" id="status-dot"></span>
+          <strong>WS Chat</strong>
+        </div>
+        <span id="connection-status" class="status-pill">연결됨</span>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-header">
+          <span>서버 (무대)</span>
+        </div>
+        <ul id="room-list" class="item-list"></ul>
+        <form id="new-room-form" class="new-room-form">
+          <input id="new-room-input" type="text" maxlength="24" placeholder="새 서버 이름..." autocomplete="off" />
+          <button type="submit" class="btn-secondary">이동</button>
+        </form>
+      </div>
+
+      <div class="sidebar-section users-section">
+        <div class="section-header">
+          <span>접속자</span>
+          <span id="user-count" class="badge">0</span>
+        </div>
+        <ul id="user-list" class="item-list"></ul>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="me-info">
+          <span class="avatar" id="me-avatar">?</span>
+          <div class="me-meta">
+            <strong id="me-nickname">-</strong>
+            <small id="me-id">-</small>
+          </div>
+        </div>
+        <button id="disconnect-btn" type="button" class="btn-danger-ghost">나가기</button>
+      </div>
+    </aside>
+
+    <main class="chat-main">
+      <header class="chat-header">
+        <div>
+          <h2 id="current-room">#general</h2>
+          <p class="header-sub">ASP.NET Core Native WebSocket (<code id="ws-url-label"></code>)</p>
+        </div>
+        <button id="reconnect-btn" type="button" class="btn-secondary" hidden>다시 연결</button>
+      </header>
+
+      <section id="messages" class="messages" aria-live="polite"></section>
+
+      <form id="message-form" class="composer">
+        <textarea
+          id="message-input"
+          rows="1"
+          maxlength="2000"
+          placeholder="메시지를 입력하세요... (Enter 전송, Shift+Enter 줄바꿈)"
+        ></textarea>
+        <button id="send-btn" type="submit" class="btn-primary">전송</button>
+      </form>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
