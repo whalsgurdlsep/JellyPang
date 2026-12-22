@@ -368,7 +368,7 @@ export function mat3Det(m: Mat4): number {
   );
 }
 
-export function mat3InverseTranspose(m: Mat4): Mat3 {
+export function mat3InverseTransposeInto(m: Mat4, out: Mat3): Mat3 {
   const a00 = m[0], a01 = m[1], a02 = m[2];
   const a10 = m[4], a11 = m[5], a12 = m[6];
   const a20 = m[8], a21 = m[9], a22 = m[10];
@@ -378,21 +378,27 @@ export function mat3InverseTranspose(m: Mat4): Mat3 {
   const b21 = a21 * a10 - a11 * a20;
   let det = a00 * b01 + a01 * b11 + a02 * b21;
   if (Math.abs(det) < 1e-18) {
-    return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    out[0] = 1; out[1] = 0; out[2] = 0;
+    out[3] = 0; out[4] = 1; out[5] = 0;
+    out[6] = 0; out[7] = 0; out[8] = 1;
+    return out;
   }
   det = 1 / det;
   // transpose(inverse(M)) -> inverse cofactor directly stored in columns
-  return new Float32Array([
-    b01 * det,
-    b11 * det,
-    b21 * det,
-    (-a22 * a01 + a02 * a21) * det,
-    (a22 * a00 - a02 * a20) * det,
-    (-a21 * a00 + a01 * a20) * det,
-    (a12 * a01 - a02 * a11) * det,
-    (-a12 * a00 + a02 * a10) * det,
-    (a11 * a00 - a01 * a10) * det,
-  ]);
+  out[0] = b01 * det;
+  out[1] = b11 * det;
+  out[2] = b21 * det;
+  out[3] = (-a22 * a01 + a02 * a21) * det;
+  out[4] = (a22 * a00 - a02 * a20) * det;
+  out[5] = (-a21 * a00 + a01 * a20) * det;
+  out[6] = (a12 * a01 - a02 * a11) * det;
+  out[7] = (-a12 * a00 + a02 * a10) * det;
+  out[8] = (a11 * a00 - a01 * a10) * det;
+  return out;
+}
+
+export function mat3InverseTranspose(m: Mat4): Mat3 {
+  return mat3InverseTransposeInto(m, new Float32Array(9));
 }
 
 export function mat4LookAt(eye: Vec3, center: Vec3, up: Vec3): Mat4 {

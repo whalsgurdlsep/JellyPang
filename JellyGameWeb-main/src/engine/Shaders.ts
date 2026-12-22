@@ -8,6 +8,16 @@ void main()
     gl_Position = vec4(triangle * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+export const SKY_VERT = `#version 300 es
+precision highp float;
+out vec2 uv;
+void main()
+{
+    vec2 triangle = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    uv = triangle;
+    gl_Position = vec4(triangle * 2.0 - 1.0, 1.0, 1.0);
+}`;
+
 const NOISE_GLSL = `
 vec2 noiseDirection(vec2 p)
 {
@@ -408,3 +418,25 @@ void main()
         color = vec4(linearToSrgb(s.rgb), s.a);
     }
 }`;
+
+export const SHADOW_VERT = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 position;
+layout(location=2) in vec3 normal;
+uniform mat4 model, viewProjection;
+uniform mat3 normalMatrix;
+uniform vec3 lightDirection;
+uniform float casterDepthBias, casterNormalBias;
+void main()
+{
+    vec4 world = model * vec4(position, 1.0);
+    vec3 rawN = normalMatrix * normal;
+    vec3 worldNormal = dot(rawN, rawN) > 1e-8 ? normalize(rawN) : vec3(0.0, 1.0, 0.0);
+    world.xyz -= lightDirection * casterDepthBias +
+        worldNormal * casterNormalBias * (1.0 - clamp(dot(worldNormal, lightDirection), 0.0, 1.0));
+    gl_Position = viewProjection * world;
+}`;
+
+export const SHADOW_FRAG = `#version 300 es
+precision highp float;
+void main() {}`;

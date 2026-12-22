@@ -141,6 +141,7 @@ interface Layer {
 }
 
 const VOLUME_STORAGE_KEY = 'jellygame_volumes_v1';
+const MENU_DIM_ALPHA = 0.62;
 
 class Flow {
   screen: Screen = Screen.Title;
@@ -269,6 +270,7 @@ export class UiFlow {
   private mouse = false;
   private slider = '';
   private pressed = '';
+  private lobbyBackdropActive = false;
   private readonly effects: number[][] = [[], [], []];
 
   constructor(manifest: PresentationJson, audio: AudioEngine, report?: EventSink) {
@@ -382,6 +384,10 @@ export class UiFlow {
     return this.playsGame() && this.entryFade <= 0;
   }
 
+  setLobbyBackdrop(active: boolean): void {
+    this.lobbyBackdropActive = active;
+  }
+
   showsMinimap(): boolean {
     return this.flow.screen === Screen.Game;
   }
@@ -393,6 +399,7 @@ export class UiFlow {
       }
       return '';
     }
+    if (this.flow.screen === Screen.Game && this.lobbyBackdropActive) return '';
     let layerName: string = SCREEN_NAMES[this.flow.screen];
     if (this.flow.screen === Screen.Game) layerName = 'hud-buttons';
     if (this.flow.screen === Screen.Result) {
@@ -521,6 +528,13 @@ export class UiFlow {
     this.flow.stars = stars;
     this.flow.set(Screen.Result);
     this.emitScreen('result');
+  }
+
+  clearResultScreen(): void {
+    if (this.flow.screen === Screen.Result) {
+      this.flow.set(Screen.Game);
+      this.emitScreen('game');
+    }
   }
 
   handleEvent(event: string): void {
@@ -701,6 +715,7 @@ export class UiFlow {
       case Screen.TitleExit:
         this.drawMenu(sprites);
         if (screen !== Screen.Menu) {
+          this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
           const name = SCREEN_NAMES[screen];
           this.drawLayer(sprites, name);
           if (screen === Screen.TitleAudio) {
@@ -757,9 +772,11 @@ export class UiFlow {
       case Screen.Settings:
       case Screen.Help:
       case Screen.GameMenu:
+        this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
         this.drawLayer(sprites, SCREEN_NAMES[screen]);
         break;
       case Screen.GameAudio:
+        this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
         this.drawLayer(sprites, 'settings');
         this.drawLayer(sprites, 'audio');
         this.drawVolumes(sprites, 'audio');
@@ -788,6 +805,22 @@ export class UiFlow {
       }
     }
 
+    return sprites;
+  }
+
+  drawLobbyBackdrop(): SpriteQuad[] {
+    const sprites: SpriteQuad[] = [];
+    this.drawLayer(sprites, 'menu');
+    const screen = this.getScreen();
+    if (screen === Screen.Settings || screen === Screen.Help || screen === Screen.GameMenu) {
+      this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
+      this.drawLayer(sprites, SCREEN_NAMES[screen]);
+    } else if (screen === Screen.GameAudio) {
+      this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
+      this.drawLayer(sprites, 'settings');
+      this.drawLayer(sprites, 'audio');
+      this.drawVolumes(sprites, 'audio');
+    }
     return sprites;
   }
 }

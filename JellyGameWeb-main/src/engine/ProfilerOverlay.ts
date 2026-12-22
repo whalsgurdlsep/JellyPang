@@ -349,7 +349,7 @@ export class ProfilerOverlay {
     }
     if (this.elMetricGpu) {
       const gpuTxt = st.gpuTimerSupported && s.avgGpuMs !== null ? `${s.avgGpuMs.toFixed(2)}ms` : '미지원';
-      const fmt = st.hdrEnabled ? 'HDR' : 'LDR';
+      const fmt = st.hdrFormat === 'R11F_G11F_B10F' ? 'HDR 11F' : st.hdrFormat === 'RGBA16F' ? 'HDR 16F' : 'LDR';
       this.elMetricGpu.textContent = `${gpuTxt} · ${fmt} · ${st.renderWidth}×${st.renderHeight} (${this.lastDpr.toFixed(2)}x)`;
     }
     if (this.elMetricDraws) {
@@ -446,7 +446,7 @@ export class ProfilerOverlay {
       `- Diagnosis: **${s.diagnosis.label}**`,
       `- FPS: **${s.fps}** (1% Low: ${s.low1Fps} FPS) | Frame: Avg ${s.avgFrameMs.toFixed(2)}ms / P99 ${s.p99FrameMs.toFixed(2)}ms / Spikes(>33ms): ${s.spikesOver33ms}`,
       `- CPU: ${s.avgCpuMs.toFixed(2)}ms (Game ${s.avgGameMs.toFixed(2)}ms + Cloth ${s.avgClothMs.toFixed(2)}ms + Submit ${s.avgSubmitMs.toFixed(2)}ms)`,
-      `- GPU: ${s.avgGpuMs !== null ? `${s.avgGpuMs.toFixed(2)}ms` : 'Timer unsupported'} | Format: ${st.hdrEnabled ? 'HDR RGBA16F' : 'LDR RGBA8'} | Resolution: ${st.renderWidth}x${st.renderHeight} (${this.lastDpr.toFixed(2)}x)`,
+      `- GPU: ${s.avgGpuMs !== null ? `${s.avgGpuMs.toFixed(2)}ms` : 'Timer unsupported'} | Format: ${st.hdrEnabled ? `HDR ${st.hdrFormat}` : 'LDR RGBA8'} | Resolution: ${st.renderWidth}x${st.renderHeight} (${this.lastDpr.toFixed(2)}x)`,
       `- Adapter: ${st.rendererName}`,
       `- Draw Calls: Main ${st.drawCalls} / Shadow ${st.shadowCalls} / Minimap ${st.minimapCalls} | Culled: ${st.culledCalls}/${st.totalCalls} (${cullPct}%) | Tris: ${st.triangles}`,
       `- Est. VRAM: ${totalVram.toFixed(2)}MB (Tex ${st.vramTexMB.toFixed(2)} / RT ${st.vramRtMB.toFixed(2)} / Geo ${st.vramGeoMB.toFixed(2)})`,

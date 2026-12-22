@@ -1,24 +1,24 @@
 import './style.css';
 import { AudioEngine } from './engine/AudioEngine.ts';
 import { ContentLoader } from './engine/ContentLoader.ts';
-import { createEmptyInput, Game, type PlaySceneGameJson } from './engine/Game.ts';
+import { Game, type PlaySceneGameJson } from './engine/Game.ts';
 import type { JellyJson, PlayMapJson } from './engine/PhysicsWorld.ts';
 import {
-  mat4Identity,
   mat4Invert,
   mat4Mul,
-  mat4Ortho,
-  mat4Perspective,
-  mat4Translate,
   srgbToLinear3,
-  type Mat4,
   type Vec2,
-  type Vec3,
 } from './engine/Math3D.ts';
 import { PlayerVisual, type MotionClipJson, type VisualMotionConfig } from './engine/PlayerVisual.ts';
 import { MobileControls } from './engine/MobileControls.ts';
 import { ProfilerOverlay } from './engine/ProfilerOverlay.ts';
-import { MoveMode, Outcome } from './engine/Rules.ts';
+import {
+  computeRenderDimensions,
+  loadSavedResolutionPreset,
+  saveResolutionPreset,
+  type ResolutionPreset,
+} from './engine/ResolutionSettings.ts';
+import { Outcome } from './engine/Rules.ts';
 import { Command, Screen, UiFlow, type PresentationJson, type ScreenInput } from './engine/UiFlow.ts';
 import { convertMatrix, convertRotation, makeTransform, readRotation, worldVector } from './engine/UnitySpace.ts';
 import {
@@ -27,9 +27,10 @@ import {
   surfacePointToCanvas,
   WebGLRenderer,
   type DrawSourceJson,
-  type RenderItem,
   type VisualSettingsJson,
 } from './engine/WebGLRenderer.ts';
+import { SceneManager } from './scenes/SceneManager.ts';
+import type { CameraState, JellyDraw, MultiplayerSyncState, SceneContext } from './scenes/types.ts';
 
 interface WorldEntryJson {
   draw: DrawSourceJson;
@@ -53,14 +54,6 @@ interface PlayFullJson extends Omit<PlaySceneGameJson, 'jellies' | 'map'> {
     templates: JellyRenderJson[];
     pudding: Array<PlayMapJson['pudding'][number] & { motion: MotionClipJson }>;
   };
-}
-
-interface JellyDraw {
-  source: DrawSourceJson;
-  baseModel: Mat4;
-  baseMesh: MeshBuffer;
-  start: Vec3;
-  motion: MotionClipJson | null;
 }
 
 const yieldToBrowser = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -89,10 +82,22 @@ async function bootstrap(): Promise<void> {
   const bootBar = document.getElementById('boot-bar') as HTMLDivElement;
   const bootRetry = document.getElementById('boot-retry') as HTMLButtonElement | null;
   const perfHud = document.getElementById('perf-hud') as HTMLDivElement;
+  const resPanel = document.getElementById('settings-resolution-panel') as HTMLDivElement | null;
+  const resInfo = document.getElementById('settings-res-info') as HTMLDivElement | null;
+  const resButtons = resPanel
+    ? Array.from(resPanel.querySelectorAll<HTMLButtonElement>('[data-res-preset]'))
+    : [];
 
   let contextLost = false;
   let gameRef: Game | null = null;
   let audioRef: AudioEngine | null = null;
+  let rendererRef: WebGLRenderer | null = null;
+  let resolutionPreset: ResolutionPreset = loadSavedResolutionPreset();
+  let currentRenderWidth = 1280;
+  let currentRenderHeight = 720;
+  let currentEffectiveDpr = 1;
+  let currentResolvedAutoLabel = '자동';
+  let lastResInfoText = '';
   const mobileControls = new MobileControls(() => audioRef?.unlock());
 
   bootRetry?.addEventListener('click', () => {
@@ -178,21 +183,88 @@ async function bootstrap(): Promise<void> {
   bootBar.style.width = '86%';
   await yieldToBrowser();
 
+  const positionResolutionPanel = (cssW: number, cssH: number) => {
+    if (!resPanel) return;
+    const fitCss = canvasViewportFit(cssW, cssH);
+    const panelW = Math.round(Math.min(238, Math.max(176, fitCss.size.x * 0.235)));
+    const preferredLeft = Math.round(fitCss.origin.x + fitCss.size.x * 0.705);
+    const left = Math.min(Math.max(12, cssW - panelW - 12), Math.max(12, preferredLeft));
+    const top = Math.round(fitCss.origin.y + fitCss.size.y * 0.50);
+    resPanel.style.width = `${panelW}px`;
+    resPanel.style.left = `${left}px`;
+    resPanel.style.top = `${top}px`;
+    resPanel.style.transform = 'translateY(-50%)';
+  };
+
+  const syncResolutionUi = () => {
+    for (const btn of resButtons) {
+      const active = btn.dataset.resPreset === resolutionPreset;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (resInfo) {
+      const tag =
+        resolutionPreset === 'auto'
+          ? currentResolvedAutoLabel
+          : resolutionPreset === 'native'
+            ? '원본'
+            : resolutionPreset;
+      const nextText = `3D 출력: ${currentRenderWidth}×${currentRenderHeight} (${tag})`;
+      if (nextText !== lastResInfoText) {
+        resInfo.textContent = nextText;
+        lastResInfoText = nextText;
+      }
+    }
+  };
+
   const resizeCanvas = () => {
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(1, rect.width || window.visualViewport?.width || window.innerWidth);
     const cssH = Math.max(1, rect.height || window.visualViewport?.height || window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.max(1, Math.floor(cssW * dpr));
-    const h = Math.max(1, Math.floor(cssH * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    const rawDpr = window.devicePixelRatio || 1;
+    const dims = computeRenderDimensions(
+      cssW,
+      cssH,
+      rawDpr,
+      resolutionPreset,
+      rendererRef?.getRendererName() ?? ''
+    );
+    currentRenderWidth = dims.renderWidth;
+    currentRenderHeight = dims.renderHeight;
+    currentEffectiveDpr = dims.effectiveDpr;
+    currentResolvedAutoLabel = dims.resolvedAutoLabel;
+    if (canvas.width !== dims.canvasWidth || canvas.height !== dims.canvasHeight) {
+      canvas.width = dims.canvasWidth;
+      canvas.height = dims.canvasHeight;
     }
+    positionResolutionPanel(cssW, cssH);
+    syncResolutionUi();
   };
+
+  const applyResolutionPreset = (next: ResolutionPreset) => {
+    resolutionPreset = next;
+    saveResolutionPreset(next);
+    resizeCanvas();
+    syncResolutionUi();
+  };
+
+  resPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  resPanel?.addEventListener('click', (e) => e.stopPropagation());
+  for (const btn of resButtons) {
+    btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const preset = btn.dataset.resPreset as ResolutionPreset | undefined;
+      if (preset) applyResolutionPreset(preset);
+      btn.blur();
+    });
+  }
+
   resizeCanvas();
 
   const renderer = await WebGLRenderer.create(canvas, content, scene.visual);
+  rendererRef = renderer;
+  resizeCanvas();
 
   await runInBatches(
     uiFiles,
@@ -422,11 +494,74 @@ async function bootstrap(): Promise<void> {
     ui.resetInput();
   });
 
-  let sceneTime = 0;
   let orthographic = scene.visual.orthographic ?? true;
   let previewLens = false;
   let restarting = false;
   let prevTimestamp = performance.now();
+  const cameraState: CameraState = {
+    vp: new Float32Array(16),
+    view: new Float32Array(16),
+    pos: [0, 0, 0],
+    playerYaw: 0,
+    hasPlayerYaw: false,
+    renderWidth: 0,
+    renderHeight: 0,
+    valid: false,
+  };
+  const sceneContext: SceneContext = {
+    game,
+    renderer,
+    ui,
+    audio,
+    mobileControls,
+    playerVisual,
+    playerDynamicMesh,
+    terrain,
+    jellyDraws,
+    spawnedDraws,
+    puddingMotions,
+    surfaceLookup,
+    syncMeshCache,
+    sceneVisual: scene.visual,
+    cameraNear: scene.cameraNear,
+    cameraFar: scene.cameraFar,
+    playerSource: scene.player,
+    failureFrames: scene.failure.frames,
+    failureSamplesPerSecond: scene.failure.samplesPerSecond,
+    childModel,
+    gravity,
+    cameraState,
+    sceneTime: 0,
+    legacyHideOriginalJellies: false,
+    legacySuspendWorldRender: false,
+    mp: {
+      connected: false,
+      phase: 'waiting',
+      selectedModeId: null,
+      matchEndsAtMs: null,
+      serverNowMs: Date.now(),
+      myAssignedColor: null,
+      myEatenUntilMs: 0,
+      baseMoveSpeed: 14,
+      survival: null,
+      survivalLocal: null,
+      avatars: [],
+      onSurvivalFall: null,
+      onSurvivalEatJelly: null,
+      onMode2SpeedPct: null,
+    },
+    getAnimatedMeshSync,
+  };
+  const isMenuOverlayScreen = (s: Screen): boolean =>
+    s === Screen.TitleHelp ||
+    s === Screen.TitleAudio ||
+    s === Screen.TitleExit ||
+    s === Screen.Settings ||
+    s === Screen.GameAudio ||
+    s === Screen.Help ||
+    s === Screen.GameMenu;
+
+  const sceneManager = new SceneManager(sceneContext);
 
   const frameLoop = (now: number) => {
     if (contextLost || renderer.gl.isContextLost()) {
@@ -454,6 +589,13 @@ async function bootstrap(): Promise<void> {
 
     const gState = game.getSession().getState();
     const command = ui.update(screenInput, rawSeconds, gState.outcome === Outcome.Failing);
+    const menuOpen = isMenuOverlayScreen(ui.getScreen());
+    canvas.classList.toggle('menu-overlay-active', menuOpen);
+    if (resPanel) {
+      const showRes = ui.getScreen() === Screen.Settings;
+      resPanel.classList.toggle('hidden', !showRes);
+      if (showRes) syncResolutionUi();
+    }
 
     if (command === Command.Restart && !restarting) {
       restarting = true;
@@ -462,7 +604,7 @@ async function bootstrap(): Promise<void> {
         renderer.resetCamera();
         const resetVerts = playerVisual.reset();
         playerDynamicMesh.updateVertices(resetVerts);
-        sceneTime = 0;
+        sceneContext.sceneTime = 0;
         orthographic = scene.visual.orthographic ?? true;
         previewLens = false;
         restarting = false;
@@ -483,201 +625,42 @@ async function bootstrap(): Promise<void> {
     if (pressedKeys.has('F6')) orthographic = !orthographic;
     if (pressedKeys.has('F8')) previewLens = !previewLens;
 
-    const input = createEmptyInput();
-    const helpOpen = ui.getScreen() === Screen.Help;
-    const canControl = ui.acceptsGameInput() && !restarting;
-    mobileControls.setGameplayActive(canControl);
-    if (canControl) {
-      const rightHeld = heldKeys.has('KeyD') || heldKeys.has('ArrowRight');
-      const leftHeld = heldKeys.has('KeyA') || heldKeys.has('ArrowLeft');
-      const upHeld = heldKeys.has('KeyW') || heldKeys.has('ArrowUp');
-      const downHeld = heldKeys.has('KeyS') || heldKeys.has('ArrowDown');
-      const kbAxisX = rightHeld && leftHeld ? lastHorizDir : rightHeld ? 1 : leftHeld ? -1 : 0;
-      const kbAxisY = upHeld && downHeld ? lastVertDir : upHeld ? 1 : downHeld ? -1 : 0;
-      const touchInput = mobileControls.consumeInput();
-      input.axes = {
-        x: kbAxisX !== 0 ? kbAxisX : touchInput.axisX,
-        y: kbAxisY !== 0 ? kbAxisY : touchInput.axisY,
-      };
-      input.jump = pressedKeys.has('Space') || touchInput.jumpPressed;
-      input.commands.setTarget = pressedKeys.has('KeyO');
-      input.commands.reset = pressedKeys.has('KeyR');
-      for (let lv = 1; lv <= 5; lv++) {
-        if (pressedKeys.has(`Digit${lv}`)) {
-          input.commands.directLevel = lv;
-        }
-      }
-    } else {
-      mobileControls.consumeInput();
-    }
-
-    pressedKeys.clear();
-    pointerJustPressed = false;
-
-    game.setPaused(!ui.playsGame() && !helpOpen);
-    if (ui.hasWorld() && !restarting) {
-      game.advance(command === Command.Restart ? 0 : rawSeconds, input, helpOpen);
-    }
-
-    const status = game.getSession().getState();
-    if (
-      !restarting &&
-      command !== Command.Restart &&
-      (ui.playsGame() || helpOpen) &&
-      (status.outcome === Outcome.Success || status.outcome === Outcome.Failure)
-    ) {
-      ui.showResult(status.stars);
-    }
-    audio.setFootsteps(
-      ui.playsGame() && status.outcome === Outcome.Playing && game.getPlayer().getMode() === MoveMode.Move,
-      game.getPhysics().isSteppingMilk()
-    );
-
-    const delta =
-      game.isPaused() || status.outcome !== Outcome.Playing ? 0 : Math.min(rawSeconds, 1 / 15);
-    sceneTime += delta;
-    const cpuGameMs = performance.now() - tGameStart;
-    let cpuClothMs = 0;
-    let cpuSubmitMs = 0;
+    cameraState.renderWidth = currentRenderWidth;
+    cameraState.renderHeight = currentRenderHeight;
 
     const fit = canvasViewportFit(width, height);
     const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
 
-    if (!ui.hasWorld()) {
-      const tSub = performance.now();
-      renderer.beginGpuTimer();
-      renderer.clearScreen(width, height);
-      const sprites = ui.draw(status, false, mat4Identity(), { x: 0, y: 0, z: 0 }, canvasScale);
-      renderer.drawSprites(sprites, canvasScale, width, height);
-      renderer.endGpuTimer();
-      cpuSubmitMs = performance.now() - tSub;
-    } else {
-      const tCloth = performance.now();
-      const aspect = width / height;
-      const size = status.cameraSize;
-      const playerPos = game.getPlayer().getPosition();
-      const cameraPos = game.getCameraPosition();
-      const playerRot = game.getPlayer().getRotation();
-      const camRot = convertRotation(game.getCameraRotation());
-      const view = mat4Invert(makeTransform(cameraPos, camRot, { x: 1, y: 1, z: 1 }));
-      const nearPlane = scene.cameraNear;
-      const farPlane = scene.cameraFar;
-      const projection = orthographic
-        ? mat4Ortho(-size * aspect, size * aspect, -size, size, nearPlane, farPlane)
-        : mat4Perspective((scene.visual.perspectiveFov * Math.PI) / 180, aspect, nearPlane, farPlane);
-      const viewProjection = mat4Mul(projection, view);
+    const timing = sceneManager.step({
+      now,
+      rawSeconds,
+      width,
+      height,
+      renderWidth: currentRenderWidth,
+      renderHeight: currentRenderHeight,
+      canvasScale,
+      heldKeys,
+      pressedKeys,
+      lastHorizDir,
+      lastVertDir,
+      command,
+      restarting,
+      orthographic,
+      previewLens,
+    });
 
-      const items: RenderItem[] = [];
-      const physics = game.getPhysics();
+    pressedKeys.clear();
+    pointerJustPressed = false;
 
-      for (const item of terrain) {
-        if (physics.rendererHidden(item.id)) continue;
-        let model: Mat4 = new Float32Array(item.baseModel);
-        let mesh = item.baseMesh;
-        if (item.bodyId) {
-          model = mat4Mul(physics.bodyTransform(item.bodyId), model);
-        }
-        if (item.scale) {
-          model[13] -= status.scaleDepth;
-        }
-        const pt = physics.puddingTime(item.id);
-        if (pt !== null) {
-          const clip = puddingMotions.get(item.id);
-          if (clip) {
-            const anim = getAnimatedMeshSync(clip, pt, false);
-            if (anim) mesh = anim;
-          }
-        }
-        model = mat4Mul(physics.rotorTransform(item.id), model);
-        items.push({ source: item.source, mesh, model, isPlayer: false });
-      }
-
-      const jellies = physics.getJellies();
-      for (let i = 0; i < jellies.length; i++) {
-        const jelly = jellies[i];
-        if (jelly.isConsumed()) continue;
-        const visual = jelly.visualTemplate >= 0 ? spawnedDraws[jelly.visualTemplate] : jellyDraws[i];
-        const jTrans = makeTransform(jelly.position, jelly.rotation, { x: 1, y: 1, z: 1 });
-        const negStart = mat4Translate({ x: -visual.start.x, y: -visual.start.y, z: -visual.start.z });
-        const model = mat4Mul(jTrans, mat4Mul(negStart, visual.baseModel));
-        let mesh = visual.baseMesh;
-        if (jelly.walking && visual.motion) {
-          const anim = getAnimatedMeshSync(visual.motion, jelly.walkTime, true);
-          if (anim) mesh = anim;
-        }
-        items.push({ source: visual.source, mesh, model, isPlayer: false });
-      }
-
-      const pTransform = makeTransform(playerPos, playerRot, {
-        x: status.modelScale,
-        y: status.modelScale,
-        z: status.modelScale,
-      });
-      const pModel = mat4Mul(pTransform, childModel);
-      let activePlayerMesh = playerDynamicMesh;
-      if (status.outcome === Outcome.Failing || status.outcome === Outcome.Failure) {
-        playerVisual.disableCloth();
-        const frames = scene.failure.frames;
-        const idx = Math.min(frames.length - 1, Math.floor(status.failAnimationTime * scene.failure.samplesPerSecond));
-        activePlayerMesh = syncMeshCache.get(frames[idx]) ?? playerDynamicMesh;
-      } else {
-        const verts = playerVisual.update(
-          game.getPlayer().getMode(),
-          delta,
-          pModel,
-          gravity,
-          game.getSession().isScaleBlending(),
-          game.isPaused(),
-          game.getPlayer().getJumpCount()
-        );
-        if (verts) playerDynamicMesh.updateVertices(verts);
-      }
-
-      const playerColor: Vec3 = {
-        x: status.renderedColor.r / 255,
-        y: status.renderedColor.g / 255,
-        z: status.renderedColor.b / 255,
-      };
-      items.push({ source: scene.player, mesh: activePlayerMesh, model: pModel, isPlayer: true });
-      cpuClothMs = performance.now() - tCloth;
-
-      const tSub = performance.now();
-      renderer.beginGpuTimer();
-      renderer.renderWorld(
-        items,
-        surfaceLookup,
-        {
-          view,
-          projection,
-          camera: cameraPos,
-          player: playerPos,
-          rotation: playerRot,
-          playerColor,
-          time: sceneTime,
-          delta,
-          orthographic,
-          previewLens,
-          hideMinimap: !ui.showsMinimap(),
-        },
-        width,
-        height
-      );
-
-      const goalReached =
-        game.getSession().classify(status.systemColor) === status.targetType &&
-        status.level === status.targetLevel;
-      const sprites = ui.draw(status, goalReached, viewProjection, playerPos, canvasScale);
-      renderer.drawSprites(sprites, canvasScale, width, height);
-      renderer.endGpuTimer();
-      cpuSubmitMs = performance.now() - tSub;
-    }
+    const totalFrameCpuMs = performance.now() - tGameStart;
+    const cpuGameMs = Math.max(timing.cpuGameMs, totalFrameCpuMs - timing.cpuClothMs - timing.cpuSubmitMs);
 
     profiler.recordFrame({
-      frameMs: rawSeconds > 0 ? rawSeconds * 1000 : cpuGameMs + cpuClothMs + cpuSubmitMs,
+      frameMs: rawSeconds > 0 ? rawSeconds * 1000 : cpuGameMs + timing.cpuClothMs + timing.cpuSubmitMs,
       cpuGameMs,
-      cpuClothMs,
-      cpuSubmitMs,
-      dpr: Math.min(window.devicePixelRatio || 1, 1.5),
+      cpuClothMs: timing.cpuClothMs,
+      cpuSubmitMs: timing.cpuSubmitMs,
+      dpr: currentEffectiveDpr,
       nowMs: now,
     });
 
@@ -694,7 +677,24 @@ async function bootstrap(): Promise<void> {
     getStats: () => renderer.getStats(),
     getUploadStats: () => renderer.getUploadStats(),
     getProfilerSnapshot: () => profiler.getSnapshot(),
+    getResolutionPreset: () => resolutionPreset,
+    setResolutionPreset: (preset: ResolutionPreset) => applyResolutionPreset(preset),
     setRenderFlags: (flags: Parameters<typeof renderer.setDebugFlags>[0]) => renderer.setDebugFlags(flags),
+    getCameraState: () => cameraState,
+    setHideOriginalJellies: (hide: boolean) => {
+      sceneContext.legacyHideOriginalJellies = Boolean(hide);
+    },
+    resetBearForMatch: () => {
+      game.getSession().resetBearForMatch();
+    },
+    setSuspendWorldRender: (suspend: boolean) => {
+      sceneContext.legacySuspendWorldRender = Boolean(suspend);
+    },
+    getActiveScene: () => sceneManager.getActiveSceneId(),
+    getSceneList: () => sceneManager.listScenes(),
+    syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => sceneManager.syncMultiplayer(mp),
+    getSurvivalCamera: () => sceneManager.getSurvivalCamera(),
+    isMenuOpen: () => isMenuOverlayScreen(ui.getScreen()),
   };
 
   requestAnimationFrame(frameLoop);

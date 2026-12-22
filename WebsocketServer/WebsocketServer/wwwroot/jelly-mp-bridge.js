@@ -23,6 +23,8 @@
     vp: new Float32Array(16),
     view: new Float32Array(16),
     pos: [0, 0, 0],
+    renderWidth: 0,
+    renderHeight: 0,
     valid: false,
     lastFrameMs: 0,
     playerYaw: 0,
@@ -38,6 +40,54 @@
     staticJellyImage: null, // HTMLImageElement when loaded
     lightDir: [-0.11, 0.76, 0.64],
   };
+
+  function hasDirectCameraApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.getCameraState === 'function');
+  }
+
+  function hasDirectHideJelliesApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.setHideOriginalJellies === 'function');
+  }
+
+  function hasDirectSuspendWorldApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.setSuspendWorldRender === 'function');
+  }
+
+  function hasDirectResetBearApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.resetBearForMatch === 'function');
+  }
+
+  function hasSceneManagerApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.syncMultiplayer === 'function');
+  }
+
+  function syncCameraFromDebug() {
+    if (!hasDirectCameraApi()) return false;
+    try {
+      const cs = window.__jellyDebug.getCameraState();
+      if (!cs) return false;
+      if (typeof cs.renderWidth === 'number' && cs.renderWidth > 0) cameraCapture.renderWidth = cs.renderWidth;
+      if (typeof cs.renderHeight === 'number' && cs.renderHeight > 0) cameraCapture.renderHeight = cs.renderHeight;
+      cameraCapture.valid = !!cs.valid;
+      if (cs.valid) {
+        if (cs.vp && cs.vp.length >= 16) cameraCapture.vp.set(cs.vp);
+        if (cs.view && cs.view.length >= 16) cameraCapture.view.set(cs.view);
+        if (cs.pos && cs.pos.length >= 3) {
+          cameraCapture.pos[0] = cs.pos[0];
+          cameraCapture.pos[1] = cs.pos[1];
+          cameraCapture.pos[2] = cs.pos[2];
+        }
+        cameraCapture.lastFrameMs = performance.now();
+      }
+      if (cs.hasPlayerYaw && typeof cs.playerYaw === 'number') {
+        cameraCapture.playerYaw = cs.playerYaw;
+        cameraCapture.hasPlayerYaw = true;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   (function installWebGLSpy() {
     if (typeof WebGL2RenderingContext === 'undefined') return;
@@ -184,11 +234,16 @@
       const h = getOrCreateMainPaintHelper(gl);
       if (!h) return;
 
+      syncCameraFromDebug();
+      const activeVp = cameraCapture.valid ? cameraCapture.vp : st.pendingVp;
+      const activePos = cameraCapture.valid ? cameraCapture.pos : st.pendingPos;
+
       // Save minimal GL state
       const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
       const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
       const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE);
       const prevCull = gl.isEnabled(gl.CULL_FACE);
+      const prevCullFaceMode = gl.getParameter(gl.CULL_FACE_MODE);
       const prevBlend = gl.isEnabled(gl.BLEND);
       const prevDepthTest = gl.isEnabled(gl.DEPTH_TEST);
       const prevDepthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
@@ -204,9 +259,9 @@
       gl.cullFace(gl.BACK);
 
       origUseProgram.call(gl, h.prog);
-      origUniformMatrix4fv.call(gl, h.uViewProj, false, st.pendingVp);
+      origUniformMatrix4fv.call(gl, h.uViewProj, false, activeVp);
       origUniform3f.call(gl, h.uLightDir, bridgeFlags.lightDir[0], bridgeFlags.lightDir[1], bridgeFlags.lightDir[2]);
-      origUniform3f.call(gl, h.uCamPos, st.pendingPos[0], st.pendingPos[1], st.pendingPos[2]);
+      origUniform3f.call(gl, h.uCamPos, activePos[0], activePos[1], activePos[2]);
       gl.bindTexture(gl.TEXTURE_2D, h.tex);
       origUniform1i.call(gl, h.uTex, 0);
       gl.uniform1f(h.uUseTex, h.texUploaded ? 1.0 : 0.0);
@@ -234,6 +289,7 @@
       origUseProgram.call(gl, prevProg);
       gl.frontFace(prevFrontFace);
       gl.depthMask(prevDepthMask);
+      gl.cullFace(prevCullFaceMode);
       if (prevDepthTest) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
       if (prevBlend) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
       if (prevCull) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
@@ -261,6 +317,15 @@
       return !!(gl && gl.canvas && gl.canvas.id === 'gl-canvas');
     }
 
+    function isSpyActive() {
+      return !!(
+        bridgeFlags.forcePlayerColor ||
+        bridgeFlags.paintJellies ||
+        !hasDirectCameraApi() ||
+        (bridgeFlags.hideOriginalJellies && !hasDirectHideJelliesApi())
+      );
+    }
+
     proto.getUniformLocation = function (program, name) {
       const loc = origGetUniformLocation.call(this, program, name);
       if (loc && isGameCanvas(this)) {
@@ -275,15 +340,19 @@
     };
 
     proto.useProgram = function (program) {
+      if (!isSpyActive()) return origUseProgram.call(this, program);
       if (isGameCanvas(this)) {
         const st = getState(this);
         st.program = program;
         st.inMainPass = false;
+        st.surfaceKind = 0;
+        st.shadowPass = 0;
       }
       return origUseProgram.call(this, program);
     };
 
     proto.uniformMatrix4fv = function (loc, transpose, value) {
+      if (!isSpyActive()) return origUniformMatrix4fv.call(this, loc, transpose, value);
       if (loc && isGameCanvas(this)) {
         const st = getState(this);
         const map = st.program ? programUniforms.get(st.program) : null;
@@ -300,6 +369,7 @@
     };
 
     proto.uniform1i = function (loc, v) {
+      if (!isSpyActive()) return origUniform1i.call(this, loc, v);
       if (loc && isGameCanvas(this)) {
         const st = getState(this);
         const map = st.program ? programUniforms.get(st.program) : null;
@@ -331,6 +401,7 @@
     };
 
     proto.uniform3f = function (loc, x, y, z) {
+      if (!isSpyActive()) return origUniform3f.call(this, loc, x, y, z);
       if (loc && isGameCanvas(this)) {
         const st = getState(this);
         const map = st.program ? programUniforms.get(st.program) : null;
@@ -345,16 +416,15 @@
     };
 
     proto.uniform2f = function (loc, x, y) {
+      if (!isSpyActive()) return origUniform2f.call(this, loc, x, y);
       if (loc && isGameCanvas(this)) {
         const st = getState(this);
         const map = st.program ? programUniforms.get(st.program) : null;
         const name = map ? map.get(loc) : null;
         if (name === 'renderSize') {
-          const cw = this.canvas.width || 1;
-          const ch = this.canvas.height || 1;
-          const isMain = st.shadowPass === 0 && x >= cw * 0.45 && y >= ch * 0.45;
+          const isMain = st.shadowPass === 0 && !(x === 256 && y === 256) && x >= 320 && y >= 180;
           st.inMainPass = isMain;
-          if (isMain) {
+          if (isMain && !hasDirectCameraApi()) {
             cameraCapture.vp.set(st.pendingVp);
             cameraCapture.view.set(st.pendingView);
             cameraCapture.pos[0] = st.pendingPos[0];
@@ -369,6 +439,7 @@
     };
 
     proto.uniform4f = function (loc, x, y, z, w) {
+      if (!isSpyActive()) return origUniform4f.call(this, loc, x, y, z, w);
       if (loc && isGameCanvas(this) && bridgeFlags.forcePlayerColor) {
         const st = getState(this);
         if (st.surfaceKind === 1) {
@@ -384,9 +455,10 @@
     };
 
     proto.drawElements = function (mode, count, type, offset) {
+      if (!isSpyActive()) return origDrawElements.call(this, mode, count, type, offset);
       if (isGameCanvas(this) && bridgeFlags.hideOriginalJellies) {
         const st = getState(this);
-        if (st.surfaceKind === 2 || st.surfaceKind === 6) {
+        if (!hasDirectHideJelliesApi() && (st.surfaceKind === 2 || st.surfaceKind === 6)) {
           return;
         }
         const res = origDrawElements.call(this, mode, count, type, offset);
@@ -658,7 +730,7 @@
   class RemoteBearRenderer {
     constructor(canvas) {
       this.canvas = canvas;
-      this.gl = canvas.getContext('webgl2', { alpha: true, antialias: true, depth: true, premultipliedAlpha: false });
+      this.gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: true, premultipliedAlpha: false });
       this.ready = false;
       this.loading = false;
       this.childModel = mat4Identity();
@@ -1158,9 +1230,11 @@
       }
     }
 
-    syncSize(refCanvas) {
+    syncSize(refCanvas, targetW, targetH) {
       if (!this.gl || !refCanvas) return;
-      const w = refCanvas.width || 1, h = refCanvas.height || 1;
+      const refW = refCanvas.width || 1, refH = refCanvas.height || 1;
+      const w = (targetW && targetW > 0) ? Math.min(refW, Math.round(targetW)) : refW;
+      const h = (targetH && targetH > 0) ? Math.min(refH, Math.round(targetH)) : refH;
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
@@ -1517,6 +1591,11 @@
     gameCanvas.insertAdjacentElement('afterend', glOverlay);
     glOverlay.insertAdjacentElement('afterend', hudOverlay);
 
+    glOverlay.style.display = 'none';
+    hudOverlay.style.display = 'none';
+    let glOverlayVisible = false;
+    let hudOverlayVisible = false;
+
     const bearRenderer = new RemoteBearRenderer(glOverlay);
     const ctx2d = hudOverlay.getContext('2d');
 
@@ -1723,6 +1802,8 @@
       targetScaleLevel: null,
       rosterOpen: true,
       lobbyOpen: true,
+      lastRosterRenderMs: 0,
+      worldRenderSuspended: false,
       pingTimer: null,
       reconnectTimer: null,
       reconnectAttempts: 0,
@@ -1757,6 +1838,61 @@
       }
     }
 
+    let bridgeMenuLocked = false;
+
+    function isEngineMenuOpen(screenOverride) {
+      const dbg = window.__jellyDebug;
+      if (dbg && typeof dbg.isMenuOpen === 'function') {
+        try { return !!dbg.isMenuOpen(); } catch (_) { /* fallback */ }
+      }
+      const s = typeof screenOverride === 'number'
+        ? screenOverride
+        : (dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0);
+      return s === 3 || s === 4 || s === 5 || s === 9 || s === 10 || s === 11 || s === 13;
+    }
+
+    function syncEngineMenuLock(screen) {
+      const locked = isEngineMenuOpen(screen);
+      if (locked === bridgeMenuLocked) return;
+      bridgeMenuLocked = locked;
+      root.classList.toggle('mp-menu-locked', locked);
+      if (locked) {
+        root.setAttribute('inert', '');
+        const active = document.activeElement;
+        if (active && root.contains(active) && typeof active.blur === 'function') {
+          active.blur();
+        }
+      } else {
+        root.removeAttribute('inert');
+      }
+    }
+
+    function syncMultiplayerToEngine() {
+      if (!hasSceneManagerApi()) return;
+      try {
+        window.__jellyDebug.syncMultiplayer({
+          connected: state.connected,
+          phase: state.phase,
+          selectedModeId: state.selectedModeId,
+          matchEndsAtMs: state.matchEndsAtMs,
+          serverNowMs: serverNow(),
+          myAssignedColor: state.myAssignedColor,
+          myEatenUntilMs: state.myEatenUntilMs,
+          baseMoveSpeed: state.baseMoveSpeed,
+          survival: state.survival,
+          survivalLocal: state.survivalLocal,
+          avatars: Array.from(state.avatars.values()).map((av) => ({
+            cx: av.cx,
+            cz: av.cz,
+            alive: av.alive !== false,
+          })),
+          onSurvivalFall: () => sendJson({ type: 'survival_fall' }),
+          onSurvivalEatJelly: (jellyId) => sendJson({ type: 'survival_eat_jelly', jellyId }),
+          onMode2SpeedPct: (pct) => { state.currentSpeedPct = pct; },
+        });
+      } catch (_) { /* ignore */ }
+    }
+
     function isGameplayInputLocked() {
       if (!state.connected) return false;
       const now = serverNow();
@@ -1765,8 +1901,14 @@
       return false;
     }
 
-    // Synthetic KeyR trigger to reset local JellyGameWeb bear to Lv.1 white on respawn or match start
+    // Reset local JellyGameWeb bear to Lv.1 white on respawn or match start without KeyR cameraSize=6.1 side effect
     function triggerLocalBearReset() {
+      if (hasDirectResetBearApi()) {
+        try {
+          window.__jellyDebug.resetBearForMatch();
+          return;
+        } catch (_) { /* fall back to KeyR */ }
+      }
       try {
         window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', key: 'r', bubbles: true }));
         setTimeout(() => {
@@ -1788,6 +1930,12 @@
         return;
       }
 
+      if (isEngineMenuOpen()) {
+        // While the engine Esc/Tab menu is open, disable bridge shortcuts (such as Enter-to-chat)
+        // while allowing Escape/Tab to reach the engine so the menu can close normally.
+        return;
+      }
+
       if (e.code === 'Enter' && state.connected && !e.repeat) {
         const dbg = window.__jellyDebug;
         const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
@@ -1800,22 +1948,24 @@
         }
       }
 
-      // Mode 3 (Survival): capture WASD / Arrow / Space for dedicated survival controller & block original game input
-      const isSurvivalPlaying = state.connected && state.phase === 'playing' && state.selectedModeId === 'survival';
-      if (isSurvivalPlaying && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'Space' || e.code.startsWith('Arrow'))) {
-        state.survivalKeys.add(e.code);
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        return;
-      }
-
-      // Block gameplay movement keys during waiting/voting/roulette/countdown or while eaten
-      if (isGameplayInputLocked() && e.isTrusted) {
-        const dbg = window.__jellyDebug;
-        const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
-        if (screen >= 8 && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'Space' || e.code.startsWith('Arrow'))) {
+      // Mode 3 (Survival): capture WASD / Arrow / Space only when SceneManager API is unavailable
+      if (!hasSceneManagerApi()) {
+        const isSurvivalPlaying = state.connected && state.phase === 'playing' && state.selectedModeId === 'survival';
+        if (isSurvivalPlaying && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'Space' || e.code.startsWith('Arrow'))) {
+          state.survivalKeys.add(e.code);
           e.preventDefault();
           e.stopImmediatePropagation();
+          return;
+        }
+
+        // Block gameplay movement keys during waiting/voting/roulette/countdown or while eaten
+        if (isGameplayInputLocked() && e.isTrusted) {
+          const dbg = window.__jellyDebug;
+          const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+          if (screen >= 8 && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'Space' || e.code.startsWith('Arrow'))) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
         }
       }
     }, true);
@@ -1994,8 +2144,11 @@
         elStageModeLabel.textContent = '대기 중 (START 시 입장)';
       }
 
-      elLobbyPanel.classList.toggle('hidden', !state.lobbyOpen);
-      const showRoster = state.connected && state.rosterOpen && !state.lobbyOpen;
+      const dbgUi = window.__jellyDebug;
+      const curScreen = dbgUi && typeof dbgUi.getScreen === 'function' ? dbgUi.getScreen() : 0;
+      const hideForMenu = isEngineMenuOpen(curScreen);
+      elLobbyPanel.classList.toggle('hidden', !state.lobbyOpen || hideForMenu);
+      const showRoster = state.connected && state.rosterOpen && !state.lobbyOpen && !hideForMenu;
       elPlayersCard.classList.toggle('hidden', !showRoster);
       renderServerList();
     }
@@ -2004,6 +2157,7 @@
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
       const isPlaying = state.connected && screen >= 8 && state.phase === 'playing';
+      const isPlayingClassic = isPlaying && state.selectedModeId === 'classic';
       const isPlayingBattle = isPlaying && state.selectedModeId === 'eat_battle';
       const isPlayingSurvival = isPlaying && state.selectedModeId === 'survival';
       const isPlayingPaint = isPlaying && state.selectedModeId === 'color_paint';
@@ -2047,7 +2201,8 @@
         elMode2Quest.classList.add('hidden');
       }
 
-      if (!isPlaying) {
+      // Classic mode already renders its own WebGL2 UI (timer/goal/score), so keep only the web UI on screen.
+      if (!isPlaying || isPlayingClassic) {
         elMatchHud.classList.add('hidden');
         return;
       }
@@ -2060,8 +2215,14 @@
       elModeChip.className = 'mp-mode-chip' + (isBattle ? ' battle' : isSurvival ? ' survival' : isPaint ? ' paint' : '');
       elModeChip.textContent = mode ? `${mode.icon} ${mode.shortName}` : '🧸 클래식';
 
-      const remMs = state.matchEndsAtMs ? Math.max(0, state.matchEndsAtMs - serverNow()) : 0;
-      elServerClock.textContent = `⏱ ${formatClock(remMs)}`;
+      // Show the overlay server clock only in Mode 3 (survival), where #mp-gl-overlay hides the WebGL2 hud-timer.
+      if (isSurvival) {
+        const remMs = state.matchEndsAtMs ? Math.max(0, state.matchEndsAtMs - serverNow()) : 0;
+        elServerClock.textContent = `⏱ ${formatClock(remMs)}`;
+        elServerClock.style.display = '';
+      } else {
+        elServerClock.style.display = 'none';
+      }
 
       if (isBattle) {
         const shieldRem = state.myShieldUntilMs > serverNow()
@@ -2089,9 +2250,41 @@
       }
     }
 
-    function renderPlayersList() {
+    function syncMyPlayerStateFromPlayers() {
+      const isSurvival = state.selectedModeId === 'survival';
+      for (const p of state.players) {
+        if (p.id !== state.myId) continue;
+        state.myKills = p.kills || 0;
+        state.myEatenUntilMs = p.eatenUntilMs || 0;
+        state.myShieldUntilMs = p.shieldUntilMs || 0;
+        state.myPaintCount = p.paintCount || 0;
+        if (typeof p.assignedR === 'number' && typeof p.assignedG === 'number' && typeof p.assignedB === 'number') {
+          state.myAssignedColor = { r: p.assignedR, g: p.assignedG, b: p.assignedB };
+        }
+        if (isSurvival && state.phase === 'playing') {
+          state.survivalLocal.level = p.scaleLevel || 1;
+          state.survivalLocal.scale = p.scale || 2;
+          state.survivalLocal.progress = p.survivalProgress || 0;
+          if (p.alive === false) state.survivalLocal.alive = false;
+        }
+        break;
+      }
+    }
+
+    function renderPlayersList(force = false) {
+      const countStr = String(state.players.length);
+      if (elPlayerCount.textContent !== countStr) {
+        elPlayerCount.textContent = countStr;
+      }
+
+      const rosterVisible = state.connected && state.rosterOpen && !state.lobbyOpen && !elPlayersCard.classList.contains('hidden');
+      if (!rosterVisible) return;
+
+      const nowMs = performance.now();
+      if (!force && (nowMs - state.lastRosterRenderMs) < 200) return;
+      state.lastRosterRenderMs = nowMs;
+
       const label = state.activeServerLabel || getServerLabel(state.activeServer);
-      elPlayerCount.textContent = String(state.players.length);
       elRoomBadge.textContent = `${label} (${state.players.length}명)`;
       elChatUsersCount.textContent = state.roomUsers.length > 0 ? `전체 ${state.roomUsers.length}명` : '';
 
@@ -2116,21 +2309,6 @@
       elPlayersList.innerHTML = '';
       for (const p of state.players) {
         const isMe = p.id === state.myId;
-        if (isMe) {
-          state.myKills = p.kills || 0;
-          state.myEatenUntilMs = p.eatenUntilMs || 0;
-          state.myShieldUntilMs = p.shieldUntilMs || 0;
-          state.myPaintCount = p.paintCount || 0;
-          if (typeof p.assignedR === 'number' && typeof p.assignedG === 'number' && typeof p.assignedB === 'number') {
-            state.myAssignedColor = { r: p.assignedR, g: p.assignedG, b: p.assignedB };
-          }
-          if (isSurvival && state.phase === 'playing') {
-            state.survivalLocal.level = p.scaleLevel || 1;
-            state.survivalLocal.scale = p.scale || 2;
-            state.survivalLocal.progress = p.survivalProgress || 0;
-            if (p.alive === false) state.survivalLocal.alive = false;
-          }
-        }
         const row = document.createElement('div');
         row.className = 'mp-player-row' + (isMe ? ' me' : '');
 
@@ -2364,7 +2542,7 @@
       if (state.phase === 'voting') {
         const remMs = state.phaseEndsAtMs ? Math.max(0, state.phaseEndsAtMs - now) : 0;
         const sec = (remMs / 1000).toFixed(1);
-        const pct = Math.max(0, Math.min(100, (remMs / 8000) * 100));
+        const pct = Math.max(0, Math.min(100, (remMs / 10000) * 100));
 
         if (state.renderedOverlayPhase !== 'voting') {
           state.renderedOverlayPhase = 'voting';
@@ -2579,8 +2757,16 @@
       state.eatRings.length = 0;
       state.players = [];
       state.roomUsers = [];
-      bearRenderer.clear();
-      if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
+      if (glOverlayVisible) {
+        bearRenderer.clear();
+        glOverlay.style.display = 'none';
+        glOverlayVisible = false;
+      }
+      if (hudOverlayVisible) {
+        if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
+        hudOverlay.style.display = 'none';
+        hudOverlayVisible = false;
+      }
     }
 
     function applyPhaseData(msg) {
@@ -2635,7 +2821,7 @@
         state.survivalLocal.grounded = true;
         state.survivalLocal.fallSentAtMs = performance.now();
         state.survivalLocal.initialized = false;
-        triggerLocalBearReset();
+        if (!hasSceneManagerApi()) triggerLocalBearReset();
       }
       if (state.phase === 'waiting') {
         state.survival = null;
@@ -2646,9 +2832,15 @@
         state.winnerName = null;
         state.survivalKeys.clear();
         bridgeFlags.hideOriginalJellies = false;
+        if (!hasSceneManagerApi()) {
+          if (hasDirectHideJelliesApi()) window.__jellyDebug.setHideOriginalJellies(false);
+          if (hasDirectSuspendWorldApi()) window.__jellyDebug.setSuspendWorldRender(false);
+          state.worldRenderSuspended = false;
+        }
         bridgeFlags.forcePlayerColor = null;
         bridgeFlags.paintJellies = null;
       }
+      syncMultiplayerToEngine();
     }
 
     function syncSnapshot(players) {
@@ -2718,7 +2910,8 @@
       for (const id of Array.from(state.avatars.keys())) {
         if (!seen.has(id)) state.avatars.delete(id);
       }
-      renderPlayersList();
+      syncMyPlayerStateFromPlayers();
+      renderPlayersList(false);
     }
 
     function cleanupSocket() {
@@ -2746,7 +2939,13 @@
       state.winnerName = null;
       state.survivalKeys.clear();
       bridgeFlags.hideOriginalJellies = false;
+      if (!hasSceneManagerApi()) {
+        if (hasDirectHideJelliesApi()) window.__jellyDebug.setHideOriginalJellies(false);
+        if (hasDirectSuspendWorldApi()) window.__jellyDebug.setSuspendWorldRender(false);
+        state.worldRenderSuspended = false;
+      }
       bridgeFlags.forcePlayerColor = null;
+      syncMultiplayerToEngine();
     }
 
     function connectToSelectedServer() {
@@ -2814,6 +3013,7 @@
             if (Array.isArray(msg.players)) syncSnapshot(msg.players);
 
             updateUiChrome();
+            renderPlayersList(true);
             sendCurrentStateNow();
             const notice = changedStage
               ? `🎪 ${state.activeServerLabel}(#${state.activeServer})로 이동했습니다!`
@@ -2831,7 +3031,7 @@
               showToast(msg.content);
             }
             updateUiChrome();
-            renderPlayersList();
+            renderPlayersList(true);
             break;
 
           case 'vote_update':
@@ -2864,14 +3064,14 @@
           case 'user_list':
             if (Array.isArray(msg.users)) {
               state.roomUsers = msg.users;
-              renderPlayersList();
+              renderPlayersList(true);
             }
             break;
 
           case 'room_goal':
             state.targetColor = msg.targetColor || state.targetColor;
             state.targetScaleLevel = msg.targetScaleLevel || state.targetScaleLevel;
-            renderPlayersList();
+            renderPlayersList(true);
             break;
 
           case 'players_snapshot':
@@ -2886,6 +3086,8 @@
                 state.myReady = !!(state.myId && msg.readyPlayerIds.includes(state.myId));
               }
               if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
+              if (msg.matchStartedAtMs !== undefined) state.matchStartedAtMs = msg.matchStartedAtMs;
+              if (msg.matchEndsAtMs !== undefined) state.matchEndsAtMs = msg.matchEndsAtMs;
               if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
               if (msg.survival !== undefined) state.survival = msg.survival;
               if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
@@ -2993,7 +3195,7 @@
         if (state.ws !== ws) return;
         cleanupSocket();
         clearStageEntities();
-        renderPlayersList();
+        renderPlayersList(true);
         updateUiChrome();
 
         if (state.inStageFlow && !state.joinBlockedByLock) {
@@ -3013,9 +3215,14 @@
       clearStageEntities();
       elMatchOverlay.classList.add('hidden');
       elMatchHud.classList.add('hidden');
+      if (!hasSceneManagerApi()) {
+        if (hasDirectSuspendWorldApi()) window.__jellyDebug.setSuspendWorldRender(false);
+        state.worldRenderSuspended = false;
+      }
       state.lobbyOpen = true;
       void refreshRoomsFromApi();
       updateUiChrome();
+      syncMultiplayerToEngine();
     }
 
     function selectOrSwitchServer(rawServerId) {
@@ -3058,6 +3265,7 @@
       state.lobbyOpen = false;
       state.rosterOpen = !state.rosterOpen;
       updateUiChrome();
+      if (state.rosterOpen) renderPlayersList(true);
     });
 
     elNickInput.addEventListener('change', () => {
@@ -3163,23 +3371,41 @@
       });
     }
 
+    function getModeDurationSec(modeId) {
+      if (modeId === 'color_paint') return 90;
+      if (modeId === 'survival') return 240;
+      return 150;
+    }
+
     function applyMode4PaintLocks(status) {
       const inMode4Playing = state.connected && state.phase === 'playing' && state.selectedModeId === 'color_paint';
       bridgeFlags.hideOriginalJellies = inMode4Playing;
 
-      // Prevent original single-player timer (status.remaining) from hitting 0 and triggering sudden death
-      // during waiting/voting/roulette/countdown or non-classic modes (Modes 2, 3, 4)
+      // When SceneManager is active, ColorPaintScene handles color lock, growth lock, hiding original jellies, and server clock natively.
+      // Keep bridgeFlags.hideOriginalJellies active so drawMode4JelliesInMainContext renders depth-tested painted jellies into #gl-canvas.
+      if (hasSceneManagerApi()) {
+        bridgeFlags.forcePlayerColor = null;
+        return;
+      }
+
+      if (hasDirectHideJelliesApi()) window.__jellyDebug.setHideOriginalJellies(inMode4Playing);
+
+      // Single source of truth: drive WebGL2's own status.remaining from the server clock in ALL modes & phases.
+      // Clamp >= 0.25s so Math.floor() displays 00:00 at timeout without triggering solo Outcome.Failing/Failure.
       if (state.connected && status) {
-        const protectTimer = state.phase !== 'playing' || state.selectedModeId !== 'classic';
-        if (protectTimer) {
-          const serverRemSec = state.matchEndsAtMs ? Math.max(20, (state.matchEndsAtMs - serverNow()) / 1000) : 150;
-          if (typeof status.remaining === 'number' && status.remaining < 18) {
-            status.remaining = serverRemSec;
+        if (typeof status.remaining === 'number') {
+          if (state.phase === 'playing' && typeof state.matchEndsAtMs === 'number') {
+            status.remaining = Math.max(0.25, (state.matchEndsAtMs - serverNow()) / 1000);
+          } else if (state.phase === 'ended') {
+            status.remaining = 0.25;
+          } else {
+            status.remaining = getModeDurationSec(state.selectedModeId);
           }
-          if (inMode4Playing && status.outcome !== 0) {
-            status.outcome = 0;
-            status.failAnimationTime = 0;
-          }
+        }
+        // Prevent stale or premature local time-over failure (preserve Outcome.Success === 2 for classic clear).
+        if (status.outcome === 1 || status.outcome === 3) {
+          status.outcome = 0;
+          status.failAnimationTime = 0;
         }
       }
 
@@ -3342,7 +3568,11 @@
       const status = dbg.getStatus();
       const pos = dbg.getPlayerPos();
 
-      applyMode2InverseSpeed(status);
+      syncEngineMenuLock(screen);
+
+      if (!hasSceneManagerApi()) {
+        applyMode2InverseSpeed(status);
+      }
       applyMode4PaintLocks(status);
 
       if (screen >= 6 && !state.inStageFlow) {
@@ -3359,12 +3589,14 @@
         state.lobbyOpen = true;
         void refreshRoomsFromApi();
         updateUiChrome();
+      } else if (isEngineMenuOpen(state.prevScreen) !== isEngineMenuOpen(screen)) {
+        updateUiChrome();
       }
 
       // Respawn reset after eaten cooldown ends in Mode 2
       if (state.pendingRespawnReset && state.myEatenUntilMs > 0 && serverNow() >= state.myEatenUntilMs) {
         state.pendingRespawnReset = false;
-        triggerLocalBearReset();
+        if (!hasSceneManagerApi()) triggerLocalBearReset();
         showToast('🛡️ 부활 완료! 3.5초 보호막이 적용되었습니다.');
       }
 
@@ -3379,7 +3611,7 @@
         }
         state.prevScore = status.score;
 
-        if (status.outcome === 2 && !state.clearSent && state.phase === 'playing') {
+        if (status.outcome === 2 && !state.clearSent && state.phase === 'playing' && state.selectedModeId === 'classic') {
           state.clearSent = true;
           const clearSec = state.matchStartedAtMs ? Math.max(1, (serverNow() - state.matchStartedAtMs) / 1000) : 1;
           sendJson({ type: 'cleared', stars: status.stars || 2, clearTime: clearSec });
@@ -3409,7 +3641,8 @@
       ctx2d.clearRect(0, 0, w, h);
       if (!showWorld || !activeVp) return;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const cssW = gameCanvas.clientWidth || window.innerWidth || 1;
+      const dpr = Math.max(0.5, Math.min(2, w / cssW));
 
       for (let i = state.eatRings.length - 1; i >= 0; i--) {
         const ring = state.eatRings[i];
@@ -3540,7 +3773,10 @@
       const dt = Math.min(0.1, Math.max(0.001, (nowMs - prevLoopMs) / 1000));
       prevLoopMs = nowMs;
 
+      syncCameraFromDebug();
       handleScreenAndNetwork(nowMs);
+      syncEngineMenuLock();
+      syncMultiplayerToEngine();
       updateMatchOverlay();
       updateMatchHudBar();
 
@@ -3562,7 +3798,8 @@
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
       const sNow = serverNow();
-      const isSurvivalView = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
+      const useSceneMgr = hasSceneManagerApi();
+      const isSurvivalView = state.connected && screen === 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
       const isPaintView = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'color_paint';
 
       // Smoothly interpolate Mode 4 (Color Paint) wandering jellies & pass them to #gl-canvas depth-tested renderer
@@ -3597,20 +3834,56 @@
         bridgeFlags.paintJellies = null;
       }
 
-      bearRenderer.syncSize(gameCanvas);
-      if (isSurvivalView) {
-        stepSurvivalPhysics(dt, nowMs, sNow);
-        bearRenderer.renderSurvivalArena(state.survival, state.survivalLocal, state.avatars, state.survivalVp, state.survivalCamPos, nowMs / 1000, sNow);
-        draw2DOverlay(nowMs, true, sNow, state.survivalVp, true);
-      } else {
-        const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
-        // Mode 4 jellies are now depth-tested natively inside #gl-canvas; #mp-gl-overlay only renders remote player bears
-        if (showWorld && state.avatars.size > 0) {
-          bearRenderer.render(state.avatars, cameraCapture.vp, cameraCapture.pos, nowMs / 1000, sNow, null);
-        } else {
-          bearRenderer.clear();
+      if (!useSceneMgr && isSurvivalView !== state.worldRenderSuspended) {
+        state.worldRenderSuspended = isSurvivalView;
+        if (hasDirectSuspendWorldApi()) window.__jellyDebug.setSuspendWorldRender(isSurvivalView);
+      }
+
+      const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
+      const needGlOverlay = isSurvivalView || (showWorld && state.avatars.size > 0);
+      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0);
+
+      if (needGlOverlay) {
+        if (!glOverlayVisible) {
+          glOverlay.style.display = '';
+          glOverlayVisible = true;
         }
-        draw2DOverlay(nowMs, showWorld, sNow, cameraCapture.valid ? cameraCapture.vp : null, false);
+        bearRenderer.syncSize(gameCanvas, cameraCapture.renderWidth, cameraCapture.renderHeight);
+        if (isSurvivalView) {
+          if (useSceneMgr && typeof dbg.getSurvivalCamera === 'function') {
+            const sc = dbg.getSurvivalCamera();
+            if (sc && sc.valid) {
+              if (sc.vp && sc.vp.length >= 16) state.survivalVp.set(sc.vp);
+              if (sc.camPos && sc.camPos.length >= 3) {
+                state.survivalCamPos[0] = sc.camPos[0];
+                state.survivalCamPos[1] = sc.camPos[1];
+                state.survivalCamPos[2] = sc.camPos[2];
+              }
+            }
+          } else {
+            stepSurvivalPhysics(dt, nowMs, sNow);
+          }
+          bearRenderer.renderSurvivalArena(state.survival, state.survivalLocal, state.avatars, state.survivalVp, state.survivalCamPos, nowMs / 1000, sNow);
+        } else {
+          // Mode 4 jellies are now depth-tested natively inside #gl-canvas; #mp-gl-overlay only renders remote player bears
+          bearRenderer.render(state.avatars, cameraCapture.vp, cameraCapture.pos, nowMs / 1000, sNow, null);
+        }
+      } else if (glOverlayVisible) {
+        bearRenderer.clear();
+        glOverlay.style.display = 'none';
+        glOverlayVisible = false;
+      }
+
+      if (needHudOverlay) {
+        if (!hudOverlayVisible) {
+          hudOverlay.style.display = '';
+          hudOverlayVisible = true;
+        }
+        draw2DOverlay(nowMs, true, sNow, isSurvivalView ? state.survivalVp : cameraCapture.vp, isSurvivalView);
+      } else if (hudOverlayVisible) {
+        if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
+        hudOverlay.style.display = 'none';
+        hudOverlayVisible = false;
       }
 
       requestAnimationFrame(tick);

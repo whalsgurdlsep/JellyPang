@@ -373,6 +373,29 @@ export class Session {
     this.emit('SessionStarted', seed);
   }
 
+  resetBearForMatch(): void {
+    this.status.outcome = Outcome.Playing;
+    this.status.failAnimationTime = 0;
+    this.status.absorbedSinceGrowth = 0;
+    this.status.level = 1;
+    this.status.systemColor = { ...this.rules.initialView };
+    this.status.renderedColor = { ...this.rules.initialView };
+    this.status.judgedColor = { ...this.rules.initialJudged };
+    this.status.modelScale = this.rules.spawnScale;
+    this.status.cameraSize = this.rules.initialCameraSize;
+    this.status.moveSpeed = this.rules.baseMoveSpeed;
+    this.status.jumpForce = this.rules.baseJumpForce;
+    this.queuedScale.length = 0;
+    this.scaleDirection = 0;
+    this.directLevel = 0;
+    this.queuedCamera.length = 0;
+    this.colorTween.reset();
+    this.colorCommitPending = false;
+    this.modelTween.reset();
+    this.cameraTween.reset();
+    this.emit('ResetColorAndLevel');
+  }
+
   classify(color: IntColor3): ColorType {
     const ch = [color.r, color.g, color.b];
     for (let channel = 0; channel < 3; channel++) {

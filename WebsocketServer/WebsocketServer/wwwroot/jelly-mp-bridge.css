@@ -31,6 +31,11 @@
   box-sizing: border-box;
 }
 
+#mp-root.mp-menu-locked,
+#mp-root.mp-menu-locked * {
+  pointer-events: none !important;
+}
+
 /* Top-center synchronized server match HUD */
 .mp-match-hud {
   position: fixed;
@@ -400,8 +405,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14, 8, 12, 0.56);
-  pointer-events: auto;
+  background: transparent;
+  pointer-events: none;
   z-index: 31;
   padding: 18px;
 }
@@ -411,7 +416,7 @@
 }
 
 .mp-match-overlay.transparent {
-  background: rgba(14, 8, 12, 0.22);
+  background: transparent;
   pointer-events: none;
 }
 
@@ -429,6 +434,7 @@
   align-items: center;
   gap: 14px;
   text-align: center;
+  pointer-events: auto;
 }
 
 .mp-stage-badge {

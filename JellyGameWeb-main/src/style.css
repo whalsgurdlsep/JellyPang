@@ -29,6 +29,10 @@ body {
   touch-action: none;
 }
 
+#gl-canvas.menu-overlay-active {
+  z-index: 50;
+}
+
 .hidden {
   display: none !important;
 }
@@ -527,4 +531,109 @@ body {
   filter: brightness(1.18);
   border-color: #ffffff;
   box-shadow: 0 0 20px rgba(255, 118, 92, 0.75);
+}
+
+.settings-res-panel {
+  position: fixed;
+  z-index: 55;
+  width: 228px;
+  padding: 20px 10px 10px;
+  border-radius: 22px;
+  background: #ffffff;
+  border: 4px solid #14b8c4;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  font-family: 'Noto Sans KR', 'Segoe UI', system-ui, sans-serif;
+}
+
+.settings-res-header {
+  position: absolute;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 20px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 4px solid #14b8c4;
+  color: #1e2b4d;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgba(20, 184, 196, 0.2);
+}
+
+.settings-res-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #f7f5df;
+  border: 1px solid #e6e0c2;
+}
+
+.settings-res-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid #dcd5bc;
+  box-shadow: 0 2px 0 #d5ccb0;
+  color: #2a2438;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s ease, filter 0.08s ease, border-color 0.08s ease;
+}
+
+.settings-res-btn:hover {
+  filter: brightness(0.98);
+  border-color: #14b8c4;
+  transform: translateY(-1px);
+}
+
+.settings-res-btn:active {
+  transform: translateY(1px);
+}
+
+.settings-res-btn.active {
+  background: linear-gradient(180deg, #ff867c 0%, #ea534a 68%, #c93a32 100%);
+  border-color: #b8322a;
+  box-shadow: 0 3px 0 #9f2922;
+  color: #ffffff;
+}
+
+.res-btn-title {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.res-btn-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: #6b6478;
+}
+
+.settings-res-btn.active .res-btn-sub {
+  color: #ffe8e6;
+}
+
+.settings-res-info {
+  margin-top: 2px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(20, 184, 196, 0.12);
+  border: 1px solid rgba(20, 184, 196, 0.28);
+  color: #1e2b4d;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
 }

@@ -57,12 +57,29 @@ var useJellyV2 = jellyV2DistPath is not null && jellyV2PublicPath is not null;
 if (useJellyV2)
 {
     var indexHtmlPath = Path.Combine(jellyV2DistPath!, "index.html");
-    const string bridgeInjection =
-        "    <link rel=\"stylesheet\" href=\"/jelly-mp-bridge.css\" />\n" +
-        "    <script src=\"/jelly-mp-bridge.js\"></script>\n";
+
+    string GetBridgeVersion(string fileName)
+    {
+        var webRoot = app.Environment.WebRootPath;
+        if (!string.IsNullOrEmpty(webRoot))
+        {
+            var fullPath = Path.Combine(webRoot, fileName);
+            if (File.Exists(fullPath))
+            {
+                return File.GetLastWriteTimeUtc(fullPath).Ticks.ToString();
+            }
+        }
+        return "1";
+    }
 
     async Task ServeInjectedIndexAsync(HttpContext ctx)
     {
+        var cssVer = GetBridgeVersion("jelly-mp-bridge.css");
+        var jsVer = GetBridgeVersion("jelly-mp-bridge.js");
+        var bridgeInjection =
+            $"    <link rel=\"stylesheet\" href=\"/jelly-mp-bridge.css?v={cssVer}\" />\n" +
+            $"    <script src=\"/jelly-mp-bridge.js?v={jsVer}\"></script>\n";
+
         var html = await File.ReadAllTextAsync(indexHtmlPath, ctx.RequestAborted);
         var headCloseIdx = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         if (headCloseIdx >= 0)
@@ -110,7 +127,16 @@ else
 
 app.UseStaticFiles(new StaticFileOptions
 {
-    ContentTypeProvider = contentTypeProvider
+    ContentTypeProvider = contentTypeProvider,
+    OnPrepareResponse = ctx =>
+    {
+        var reqPath = ctx.Context.Request.Path.Value;
+        if (string.Equals(reqPath, "/jelly-mp-bridge.css", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(reqPath, "/jelly-mp-bridge.js", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Context.Response.Headers.CacheControl = "no-cache";
+        }
+    }
 });
 
 // ============================================================================
