@@ -47,96 +47,58 @@ contentTypeProvider.Mappings[".wav"] = "audio/wav";
 contentTypeProvider.Mappings[".mp3"] = "audio/mpeg";
 contentTypeProvider.Mappings[".svg"] = "image/svg+xml";
 
-// 바깥 JellyGameWeb-main(원본 무수정) 빌드 출력(jelly-v2-dist) 및 public 에셋 폴더 탐색
-var jellyV2DistPath = ResolveJellyV2DistPath(app.Environment.ContentRootPath);
-var jellyV2PublicPath = ResolveJellyV2PublicPath(app.Environment.ContentRootPath);
-var legacyDistPath = ResolveLegacyJellyDistPath(app.Environment.ContentRootPath);
+// 클라이언트 빌드 출력(JellyGameWeb-main/dist, 폴백: jelly-v2-dist) 및 public 에셋 폴더 탐색
+var clientDistPath = ResolveClientDistPath(app.Environment.ContentRootPath);
+var clientPublicPath = ResolveClientPublicPath(app.Environment.ContentRootPath);
+var hasClientDist = clientDistPath is not null;
 
-var useJellyV2 = jellyV2DistPath is not null && jellyV2PublicPath is not null;
-
-if (useJellyV2)
+static void ApplyNoCacheIfEntryAsset(StaticFileResponseContext ctx)
 {
-    var indexHtmlPath = Path.Combine(jellyV2DistPath!, "index.html");
-
-    string GetBridgeVersion(string fileName)
+    var reqPath = ctx.Context.Request.Path.Value;
+    if (string.Equals(reqPath, "/", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(reqPath, "/index.html", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(reqPath, "/mp/jelly-mp-bridge.css", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(reqPath, "/mp/jelly-mp-bridge.js", StringComparison.OrdinalIgnoreCase))
     {
-        var webRoot = app.Environment.WebRootPath;
-        if (!string.IsNullOrEmpty(webRoot))
-        {
-            var fullPath = Path.Combine(webRoot, fileName);
-            if (File.Exists(fullPath))
-            {
-                return File.GetLastWriteTimeUtc(fullPath).Ticks.ToString();
-            }
-        }
-        return "1";
+        ctx.Context.Response.Headers.CacheControl = "no-cache";
     }
-
-    async Task ServeInjectedIndexAsync(HttpContext ctx)
-    {
-        var cssVer = GetBridgeVersion("jelly-mp-bridge.css");
-        var jsVer = GetBridgeVersion("jelly-mp-bridge.js");
-        var bridgeInjection =
-            $"    <link rel=\"stylesheet\" href=\"/jelly-mp-bridge.css?v={cssVer}\" />\n" +
-            $"    <script src=\"/jelly-mp-bridge.js?v={jsVer}\"></script>\n";
-
-        var html = await File.ReadAllTextAsync(indexHtmlPath, ctx.RequestAborted);
-        var headCloseIdx = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
-        if (headCloseIdx >= 0)
-        {
-            html = html.Insert(headCloseIdx, bridgeInjection);
-        }
-        else
-        {
-            html += "\n" + bridgeInjection;
-        }
-
-        ctx.Response.ContentType = "text/html; charset=utf-8";
-        ctx.Response.Headers.CacheControl = "no-cache";
-        await ctx.Response.WriteAsync(html, ctx.RequestAborted);
-    }
-
-    app.MapGet("/", ServeInjectedIndexAsync);
-    app.MapGet("/index.html", ServeInjectedIndexAsync);
-
-    app.UseStaticFiles(new StaticFileOptions
-    {
-        FileProvider = new PhysicalFileProvider(jellyV2DistPath!),
-        ContentTypeProvider = contentTypeProvider
-    });
-
-    app.UseStaticFiles(new StaticFileOptions
-    {
-        FileProvider = new PhysicalFileProvider(jellyV2PublicPath!),
-        ContentTypeProvider = contentTypeProvider
-    });
-
-    app.Logger.LogInformation("Serving JellyGameWeb v2 (unmodified) with Unified Match API + MP bridge. Dist={Dist}, Public={Public}", jellyV2DistPath, jellyV2PublicPath);
 }
-else if (legacyDistPath is not null)
+
+if (hasClientDist)
 {
-    var jellyProvider = new PhysicalFileProvider(legacyDistPath);
-    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = jellyProvider });
-    app.UseStaticFiles(new StaticFileOptions { FileProvider = jellyProvider, ContentTypeProvider = contentTypeProvider });
-    app.Logger.LogInformation("Serving legacy JellyGameWeb from: {Path}", legacyDistPath);
+    var distProvider = new PhysicalFileProvider(clientDistPath!);
+    app.UseDefaultFiles(new DefaultFilesOptions
+    {
+        FileProvider = distProvider
+    });
+
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = distProvider,
+        ContentTypeProvider = contentTypeProvider,
+        OnPrepareResponse = ApplyNoCacheIfEntryAsset
+    });
+
+    if (clientPublicPath is not null)
+    {
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            FileProvider = new PhysicalFileProvider(clientPublicPath),
+            ContentTypeProvider = contentTypeProvider,
+            OnPrepareResponse = ApplyNoCacheIfEntryAsset
+        });
+    }
+
+    app.Logger.LogInformation("Serving JellyGameWeb client (separated build). Dist={Dist}, Public={Public}", clientDistPath, clientPublicPath);
 }
 else
 {
-    app.Logger.LogWarning("JellyGameWeb dist folder not found.");
+    app.Logger.LogWarning("JellyGameWeb dist folder not found. Run 'npm run build' in JellyGameWeb-main or use Vite dev server with proxy.");
 }
 
 app.UseStaticFiles(new StaticFileOptions
 {
-    ContentTypeProvider = contentTypeProvider,
-    OnPrepareResponse = ctx =>
-    {
-        var reqPath = ctx.Context.Request.Path.Value;
-        if (string.Equals(reqPath, "/jelly-mp-bridge.css", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(reqPath, "/jelly-mp-bridge.js", StringComparison.OrdinalIgnoreCase))
-        {
-            ctx.Context.Response.Headers.CacheControl = "no-cache";
-        }
-    }
+    ContentTypeProvider = contentTypeProvider
 });
 
 // ============================================================================
@@ -258,8 +220,8 @@ app.MapGet("/api/status", (GameEngineService gameEngine, JellyMultiplayerService
     serverTimeMs = JellyMultiplayerService.NowMs(),
     unifiedServer = new
     {
-        ready = useJellyV2 || legacyDistPath is not null,
-        mode = useJellyV2 ? "v2-unified-match-api" : (legacyDistPath is not null ? "legacy-v1-unified" : "missing"),
+        ready = hasClientDist,
+        mode = hasClientDist ? "separated-client-dist" : "api-only",
         totalConnections = jellyService.ConnectedCount,
         gamePlayers = jellyService.GamePlayerCount,
         chatUsers = jellyService.ChatOnlyUserCount,
@@ -289,10 +251,26 @@ app.MapGet("/api/status", (GameEngineService gameEngine, JellyMultiplayerService
 
 app.Run();
 
-static string? ResolveJellyV2DistPath(string contentRoot)
+static string? ResolveClientDistPath(string contentRoot)
 {
     string[] candidateRoots = { contentRoot, AppContext.BaseDirectory };
 
+    // 1순위: 분리된 클라이언트 표준 빌드 (JellyGameWeb-main/dist)
+    foreach (var start in candidateRoots)
+    {
+        var dir = new DirectoryInfo(start);
+        for (var depth = 0; depth < 6 && dir is not null; depth++)
+        {
+            var candidate = Path.Combine(dir.FullName, "JellyGameWeb-main", "dist");
+            if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "index.html")))
+            {
+                return candidate;
+            }
+            dir = dir.Parent;
+        }
+    }
+
+    // 2순위 폴백: 기존 jelly-v2-dist
     foreach (var start in candidateRoots)
     {
         var dir = new DirectoryInfo(start);
@@ -310,7 +288,7 @@ static string? ResolveJellyV2DistPath(string contentRoot)
     return null;
 }
 
-static string? ResolveJellyV2PublicPath(string contentRoot)
+static string? ResolveClientPublicPath(string contentRoot)
 {
     string[] candidateRoots = { contentRoot, AppContext.BaseDirectory };
 
@@ -324,34 +302,6 @@ static string? ResolveJellyV2PublicPath(string contentRoot)
             {
                 return candidate;
             }
-            dir = dir.Parent;
-        }
-    }
-
-    return null;
-}
-
-static string? ResolveLegacyJellyDistPath(string contentRoot)
-{
-    string[] candidateRoots = { contentRoot, AppContext.BaseDirectory };
-
-    foreach (var start in candidateRoots)
-    {
-        var dir = new DirectoryInfo(start);
-        for (var depth = 0; depth < 6 && dir is not null; depth++)
-        {
-            var candidate1 = Path.Combine(dir.FullName, "JellygameWeb-main", "JellyGameWeb-main", "dist");
-            if (Directory.Exists(candidate1) && File.Exists(Path.Combine(candidate1, "index.html")))
-            {
-                return candidate1;
-            }
-
-            var candidate2 = Path.Combine(dir.FullName, "JellygameWeb-main", "dist");
-            if (Directory.Exists(candidate2) && File.Exists(Path.Combine(candidate2, "index.html")))
-            {
-                return candidate2;
-            }
-
             dir = dir.Parent;
         }
     }
