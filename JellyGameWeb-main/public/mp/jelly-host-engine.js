@@ -99,6 +99,22 @@
     return Math.round(v * 100) / 100;
   }
 
+  // Continuous 2D closest approach between two moving points over t in [0, 1] (prevents high-speed tunneling)
+  function closestMovingApproach2D(ax0, az0, ax1, az1, bx0, bz0, bx1, bz1) {
+    const rx = ax0 - bx0;
+    const rz = az0 - bz0;
+    const vx = (ax1 - ax0) - (bx1 - bx0);
+    const vz = (az1 - az0) - (bz1 - bz0);
+    const vv = vx * vx + vz * vz;
+    let t = 1;
+    if (vv > 1e-8) {
+      t = clamp(-(rx * vx + rz * vz) / vv, 0, 1);
+    }
+    const dx = rx + vx * t;
+    const dz = rz + vz * t;
+    return { distSq: dx * dx + dz * dz, dx, dz, t };
+  }
+
   function findMode(modeId) {
     return GAME_MODES.find((m) => m.id === modeId) || null;
   }
@@ -348,6 +364,8 @@
       this.tickWorker = null;
       this.tickWorkerUrl = null;
       this.lastTickMs = 0;
+      this.lastWallTickMs = 0;
+      this.monoClockMs = 0;
       this.myId = null;
       this.roomId = '';
       this.roomLabel = '';
@@ -365,6 +383,13 @@
 
     _now() {
       return Math.round(this.nowFn());
+    }
+
+    _monoNow() {
+      const raw = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+      return raw + this.monoClockMs;
     }
 
     _createFreshRoomState() {
@@ -401,6 +426,9 @@
         x: 0,
         y: 0,
         z: 0,
+        prevX: 0,
+        prevZ: 0,
+        hasPrevPos: false,
         yaw: 0,
         scale: 2.0,
         scaleLevel: 1,
@@ -433,6 +461,8 @@
         hostBumpVy: 0,
         hostBumpDecay: 7.2,
         hostBumpBaseY: 0,
+        hostBumpFloorOffset: 0,
+        hostBumpInAir: false,
         paintCount: 0,
         assignedR: null,
         assignedG: null,
@@ -662,6 +692,8 @@
     stop() {
       this.active = false;
       this.lastTickMs = 0;
+      this.lastWallTickMs = 0;
+      this.monoClockMs = 0;
       if (this.tickTimer) {
         clearInterval(this.tickTimer);
         this.tickTimer = null;
@@ -691,7 +723,8 @@
         try { URL.revokeObjectURL(this.tickWorkerUrl); } catch (_) { /* ignore */ }
         this.tickWorkerUrl = null;
       }
-      this.lastTickMs = this._now();
+      this.lastTickMs = this._monoNow();
+      this.lastWallTickMs = this._now();
 
       // Use a Web Worker timer when available so background host tabs keep ticking at 20Hz
       if (typeof Worker === 'function' && typeof Blob === 'function' && typeof URL === 'function' && typeof URL.createObjectURL === 'function') {
@@ -810,6 +843,9 @@
         rec.x = typeof saved.x === 'number' ? saved.x : 0;
         rec.y = typeof saved.y === 'number' ? saved.y : 0;
         rec.z = typeof saved.z === 'number' ? saved.z : 0;
+        rec.prevX = rec.x;
+        rec.prevZ = rec.z;
+        rec.hasPrevPos = true;
         rec.yaw = typeof saved.yaw === 'number' ? saved.yaw : 0;
         rec.scale = typeof saved.scale === 'number' ? saved.scale : 2.0;
         rec.scaleLevel = typeof saved.scaleLevel === 'number' ? saved.scaleLevel : 1;
@@ -1061,6 +1097,11 @@
           this._handleWorldJellyEat(senderId, payload.jellyId, nowMs);
           break;
 
+        case 'bump_contact':
+          if (p.disconnected) return;
+          this._handleBumpContact(p, payload, nowMs);
+          break;
+
         case 'cleared':
           this._handleCleared(p, payload, nowMs);
           break;
@@ -1114,6 +1155,11 @@
           p.y = nextY;
         }
         p.z = clamp(Number(payload.z) || 0, -500, 500);
+        if (!p.hasPrevPos) {
+          p.prevX = p.x;
+          p.prevZ = p.z;
+          p.hasPrevPos = true;
+        }
         p.yaw = Number(payload.yaw) || 0;
         p.anim = p.survivalHostFallActive ? 'jump' : anim;
         p.r = clamp(Math.round(Number(payload.r) || 255), 0, 255);
@@ -1126,6 +1172,11 @@
         p.x = clamp(Number(payload.x) || 0, -500, 500);
         p.y = clamp(Number(payload.y) || 0, -120, 200);
         p.z = clamp(Number(payload.z) || 0, -500, 500);
+        if (!p.hasPrevPos) {
+          p.prevX = p.x;
+          p.prevZ = p.z;
+          p.hasPrevPos = true;
+        }
         p.yaw = Number(payload.yaw) || 0;
         p.anim = anim;
         p.scale = 2.0;
@@ -1142,6 +1193,11 @@
       p.x = clamp(Number(payload.x) || 0, -500, 500);
       p.y = clamp(Number(payload.y) || 0, -120, 200);
       p.z = clamp(Number(payload.z) || 0, -500, 500);
+      if (!p.hasPrevPos) {
+        p.prevX = p.x;
+        p.prevZ = p.z;
+        p.hasPrevPos = true;
+      }
       p.yaw = Number(payload.yaw) || 0;
       p.anim = anim;
       p.scale = clamp(Number(payload.scale) || 2.0, 1, 30);
@@ -1330,8 +1386,9 @@
       if (!p.alive) return;
       const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
       if (sinceStart < 2200) return;
-      if (nowMs - p.lastFallHandledAtMs < 1500) return;
-      p.lastFallHandledAtMs = nowMs;
+      const monoMs = this._monoNow();
+      if (p.lastFallHandledAtMs > 0 && monoMs >= p.lastFallHandledAtMs && (monoMs - p.lastFallHandledAtMs) < 1500) return;
+      p.lastFallHandledAtMs = monoMs;
 
       const evts = this._applySurvivalFall(p, nowMs);
       for (const e of evts) this._emitToAll(e);
@@ -1351,8 +1408,20 @@
     // --------------------------------------------------------------------------
     _tick() {
       const nowMs = this._now();
-      const dt = this.lastTickMs > 0 ? clamp((nowMs - this.lastTickMs) / 1000, 0.001, 0.25) : 0.05;
-      this.lastTickMs = nowMs;
+      let monoMs = this._monoNow();
+      let dtMs = this.lastTickMs > 0 ? (monoMs - this.lastTickMs) : 50;
+      // Support deterministic synchronous tests that advance now() without real wall sleep
+      if (dtMs < 2 && this.lastWallTickMs > 0) {
+        const wallStep = nowMs - this.lastWallTickMs;
+        if (wallStep >= 5 && wallStep <= 250) {
+          this.monoClockMs += wallStep;
+          monoMs = this._monoNow();
+          dtMs = wallStep;
+        }
+      }
+      const dt = clamp(dtMs / 1000, 0.001, 0.25);
+      this.lastTickMs = monoMs;
+      this.lastWallTickMs = nowMs;
 
       if (this.players.size === 0) {
         if (this.room.phase !== 'waiting' || this.room.phaseEndsAtMs !== null) {
@@ -1403,6 +1472,11 @@
         // Simulate bounce physics directly for disconnected players standing in the world
         if (this.room.phase === 'playing') {
           this._stepDisconnectedPlayerBumps(dt);
+          for (const p of this.players.values()) {
+            p.prevX = p.x;
+            p.prevZ = p.z;
+            p.hasPrevPos = true;
+          }
         }
 
         // Check survival 10s reconnect-grace timeout
@@ -1622,6 +1696,175 @@
     // --------------------------------------------------------------------------
     // All Modes: Cartoon Jelly Player-to-Player Bounce (Mode 2 edible exception)
     // --------------------------------------------------------------------------
+    _tryCreatePlayerBumpEvent(a, b, nowMs, opts = {}) {
+      if (!a || !b || a.id === b.id) return null;
+      if (!a.alive || !b.alive) return null;
+
+      const modeId = this.room.selectedModeId;
+      const isEatBattle = modeId === 'eat_battle';
+      const isSurvival = modeId === 'survival';
+      if (isEatBattle && (a.eatenUntilMs > nowMs || b.eatenUntilMs > nowMs)) return null;
+
+      // Mode 2 exception: skip bounce whenever either player can eat the other
+      if (isEatBattle) {
+        const aBigger = (a.scaleLevel > b.scaleLevel) || (a.scale >= b.scale * 1.12);
+        const bBigger = (b.scaleLevel > a.scaleLevel) || (b.scale >= a.scale * 1.12);
+        if ((aBigger && b.shieldUntilMs <= nowMs) || (bBigger && a.shieldUntilMs <= nowMs)) {
+          return null;
+        }
+      }
+
+      const aScale = Math.max(1.5, a.scale || 2);
+      const bScale = Math.max(1.5, b.scale || 2);
+      const vertAllowance = opts.vertAllowance || 0;
+      const maxVert = Math.max(2.2, Math.max(aScale, bScale) * 1.0) + vertAllowance;
+      if (Math.abs(a.y - b.y) > maxVert) return null;
+
+      const rA = Math.max(1.05, aScale * 0.54);
+      const rB = Math.max(1.05, bScale * 0.54);
+      const latencyAllowance = opts.latencyAllowance || 0;
+      const minDist = rA + rB + latencyAllowance;
+
+      const ax0 = a.hasPrevPos ? a.prevX : a.x;
+      const az0 = a.hasPrevPos ? a.prevZ : a.z;
+      const bx0 = b.hasPrevPos ? b.prevX : b.x;
+      const bz0 = b.hasPrevPos ? b.prevZ : b.z;
+      const approach = closestMovingApproach2D(ax0, az0, a.x, a.z, bx0, bz0, b.x, b.z);
+      if (approach.distSq > minDist * minDist) return null;
+
+      if (!this.room.bumpCooldowns) this.room.bumpCooldowns = new Map();
+      const cooldowns = this.room.bumpCooldowns;
+      const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+      const monoMs = this._monoNow();
+      const lastAt = cooldowns.get(pairKey) || 0;
+      if (lastAt > 0 && monoMs >= lastAt && (monoMs - lastAt) < 460) return null;
+      cooldowns.set(pairKey, monoMs);
+
+      const baseSpeed = isSurvival ? 15.0 : 19.5;
+      const decay = isSurvival ? 7.8 : 7.2;
+      const baseStunMs = isSurvival ? 200 : 220;
+      const baseHop = isSurvival ? 4.8 : 5.6;
+
+      // Prefer instantaneous separation vector if non-zero, else swept approach, else client hint, else deterministic tie-break
+      const curDx = a.x - b.x;
+      const curDz = a.z - b.z;
+      const curDistSq = curDx * curDx + curDz * curDz;
+      let nx;
+      let nz;
+      if (curDistSq > 1e-5) {
+        const dist = Math.sqrt(curDistSq);
+        nx = curDx / dist;
+        nz = curDz / dist;
+      } else if (approach.distSq > 1e-5) {
+        const dist = Math.sqrt(approach.distSq);
+        nx = approach.dx / dist;
+        nz = approach.dz / dist;
+      } else if (typeof opts.hintDx === 'number' && typeof opts.hintDz === 'number' && (opts.hintDx * opts.hintDx + opts.hintDz * opts.hintDz) > 1e-5) {
+        const hLen = Math.hypot(opts.hintDx, opts.hintDz);
+        nx = opts.hintDx / hLen;
+        nz = opts.hintDz / hLen;
+      } else {
+        const sign = a.id < b.id ? -1 : 1;
+        nx = sign * 0.7071;
+        nz = -sign * 0.7071;
+      }
+
+      // Smaller bear bounces further & gets stunned slightly longer; bigger bear barely budges
+      const ratioA = clamp(Math.pow(bScale / aScale, 0.8), 0.45, 2.0);
+      const ratioB = clamp(Math.pow(aScale / bScale, 0.8), 0.45, 2.0);
+
+      const speedA = baseSpeed * ratioA;
+      const speedB = baseSpeed * ratioB;
+      const stunA = Math.round(clamp(baseStunMs * Math.pow(ratioA, 0.55), 120, 340));
+      const stunB = Math.round(clamp(baseStunMs * Math.pow(ratioB, 0.55), 120, 340));
+      const hopA = round2(clamp(baseHop * Math.pow(ratioA, 0.45), 2.8, 8.0));
+      const hopB = round2(clamp(baseHop * Math.pow(ratioB, 0.45), 2.8, 8.0));
+
+      // Disconnected players have no running client, so Host directly applies the bounce impulse to them
+      const applyDisconnectedBump = (p, vx, vz, hop) => {
+        p.hostBumpVx = vx;
+        p.hostBumpVz = vz;
+        p.hostBumpDecay = decay;
+        p.hostBumpVy = hop;
+        if (!p.hostBumpInAir) {
+          p.hostBumpBaseY = p.y;
+          const approxOffset = Math.max(1.2, (p.scale || 2) * 0.79);
+          const hasNav = !isSurvival && navCache.loaded && navCache.navTris.length > 0;
+          const navFloor = hasNav ? trySampleNavMesh(p.x, p.z, p.y - approxOffset, 3.5) : null;
+          p.hostBumpFloorOffset = navFloor !== null
+            ? clamp(p.y - navFloor, (p.scale || 2) * 0.55, (p.scale || 2) * 1.15)
+            : approxOffset;
+        }
+        p.hostBumpInAir = true;
+      };
+      if (a.disconnected) {
+        applyDisconnectedBump(a, nx * speedA, nz * speedA, hopA);
+      }
+      if (b.disconnected) {
+        applyDisconnectedBump(b, -nx * speedB, -nz * speedB, hopB);
+      }
+
+      return {
+        type: 'player_bump',
+        serverTimeMs: nowMs,
+        aId: a.id,
+        aVx: round2(nx * speedA),
+        aVz: round2(nz * speedA),
+        aStunMs: stunA,
+        aHop: hopA,
+        bId: b.id,
+        bVx: round2(-nx * speedB),
+        bVz: round2(-nz * speedB),
+        bStunMs: stunB,
+        bHop: hopB,
+        decay,
+        x: round2((a.x + b.x) * 0.5),
+        y: round2((a.y + b.y) * 0.5 + 0.6),
+        z: round2((a.z + b.z) * 0.5),
+      };
+    }
+
+    _handleBumpContact(reporter, payload, nowMs) {
+      if (this.room.phase !== 'playing') return;
+      const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+      if (sinceStart < 1000) return;
+
+      const targetId = payload && typeof payload.targetId === 'string' ? payload.targetId : null;
+      if (!targetId || targetId === reporter.id) return;
+      const target = this.players.get(targetId);
+      if (!target) return;
+
+      // Adopt reporter's fresh coordinates if plausible (eliminates waiting for the next 50ms state tick)
+      if (typeof payload.x === 'number' && typeof payload.z === 'number') {
+        const px = clamp(payload.x, -500, 500);
+        const pz = clamp(payload.z, -500, 500);
+        const jumpSq = (px - reporter.x) ** 2 + (pz - reporter.z) ** 2;
+        if (jumpSq <= 144) {
+          reporter.x = px;
+          reporter.z = pz;
+          if (typeof payload.y === 'number' && !reporter.survivalHostFallActive) {
+            reporter.y = clamp(payload.y, -120, 200);
+          }
+        }
+      }
+
+      const aScale = Math.max(1.5, reporter.scale || 2);
+      const bScale = Math.max(1.5, target.scale || 2);
+      const latencyAllowance = Math.max(3.8, (aScale + bScale) * 0.45);
+      const hintDx = (typeof payload.x === 'number' && typeof payload.tx === 'number') ? (payload.x - payload.tx) : undefined;
+      const hintDz = (typeof payload.z === 'number' && typeof payload.tz === 'number') ? (payload.z - payload.tz) : undefined;
+
+      const evt = this._tryCreatePlayerBumpEvent(reporter, target, nowMs, {
+        latencyAllowance,
+        vertAllowance: 1.5,
+        hintDx,
+        hintDz,
+      });
+      if (evt) {
+        this._emitToAll(evt);
+      }
+    }
+
     _processPlayerBumpCollisions(nowMs) {
       const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
       // Short spawn grace so players spawning at the exact same coordinate do not explode on frame 0
@@ -1629,111 +1872,11 @@
 
       const events = [];
       const list = Array.from(this.players.values());
-      const modeId = this.room.selectedModeId;
-      const isEatBattle = modeId === 'eat_battle';
-      const isSurvival = modeId === 'survival';
-      if (!this.room.bumpCooldowns) this.room.bumpCooldowns = new Map();
-      const cooldowns = this.room.bumpCooldowns;
-
-      const baseSpeed = isSurvival ? 15.0 : 19.5;
-      const decay = isSurvival ? 7.8 : 7.2;
-      const baseStunMs = isSurvival ? 200 : 220;
-      const baseHop = isSurvival ? 4.8 : 5.6;
 
       for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        if (!a.alive) continue;
-        if (isEatBattle && a.eatenUntilMs > nowMs) continue;
-
         for (let j = i + 1; j < list.length; j++) {
-          const b = list[j];
-          if (!b.alive) continue;
-          if (isEatBattle && b.eatenUntilMs > nowMs) continue;
-
-          // Mode 2 exception: skip bounce whenever either player can eat the other
-          if (isEatBattle) {
-            const aBigger = (a.scaleLevel > b.scaleLevel) || (a.scale >= b.scale * 1.12);
-            const bBigger = (b.scaleLevel > a.scaleLevel) || (b.scale >= a.scale * 1.12);
-            if ((aBigger && b.shieldUntilMs <= nowMs) || (bBigger && a.shieldUntilMs <= nowMs)) {
-              continue;
-            }
-          }
-
-          const aScale = Math.max(1.5, a.scale || 2);
-          const bScale = Math.max(1.5, b.scale || 2);
-          const maxVert = Math.max(2.2, Math.max(aScale, bScale) * 1.0);
-          if (Math.abs(a.y - b.y) > maxVert) continue;
-
-          const rA = Math.max(0.85, aScale * 0.48);
-          const rB = Math.max(0.85, bScale * 0.48);
-          const minDist = rA + rB;
-          const dx = a.x - b.x;
-          const dz = a.z - b.z;
-          const distSq = dx * dx + dz * dz;
-          if (distSq > minDist * minDist) continue;
-
-          const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-          const lastAt = cooldowns.get(pairKey) || 0;
-          if (nowMs - lastAt < 460) continue;
-          cooldowns.set(pairKey, nowMs);
-
-          let nx;
-          let nz;
-          if (distSq > 1e-5) {
-            const dist = Math.sqrt(distSq);
-            nx = dx / dist;
-            nz = dz / dist;
-          } else {
-            const sign = a.id < b.id ? -1 : 1;
-            nx = sign * 0.7071;
-            nz = -sign * 0.7071;
-          }
-
-          // Smaller bear bounces further & gets stunned slightly longer; bigger bear barely budges
-          const ratioA = clamp(Math.pow(bScale / aScale, 0.8), 0.45, 2.0);
-          const ratioB = clamp(Math.pow(aScale / bScale, 0.8), 0.45, 2.0);
-
-          const speedA = baseSpeed * ratioA;
-          const speedB = baseSpeed * ratioB;
-          const stunA = Math.round(clamp(baseStunMs * Math.pow(ratioA, 0.55), 120, 340));
-          const stunB = Math.round(clamp(baseStunMs * Math.pow(ratioB, 0.55), 120, 340));
-          const hopA = round2(clamp(baseHop * Math.pow(ratioA, 0.45), 2.8, 8.0));
-          const hopB = round2(clamp(baseHop * Math.pow(ratioB, 0.45), 2.8, 8.0));
-
-          // Disconnected players have no running client, so Host directly applies the bounce impulse to them
-          if (a.disconnected) {
-            a.hostBumpVx = nx * speedA;
-            a.hostBumpVz = nz * speedA;
-            a.hostBumpDecay = decay;
-            a.hostBumpVy = hopA;
-            a.hostBumpBaseY = a.y;
-          }
-          if (b.disconnected) {
-            b.hostBumpVx = -nx * speedB;
-            b.hostBumpVz = -nz * speedB;
-            b.hostBumpDecay = decay;
-            b.hostBumpVy = hopB;
-            b.hostBumpBaseY = b.y;
-          }
-
-          events.push({
-            type: 'player_bump',
-            serverTimeMs: nowMs,
-            aId: a.id,
-            aVx: round2(nx * speedA),
-            aVz: round2(nz * speedA),
-            aStunMs: stunA,
-            aHop: hopA,
-            bId: b.id,
-            bVx: round2(-nx * speedB),
-            bVz: round2(-nz * speedB),
-            bStunMs: stunB,
-            bHop: hopB,
-            decay,
-            x: round2((a.x + b.x) * 0.5),
-            y: round2((a.y + b.y) * 0.5 + 0.6),
-            z: round2((a.z + b.z) * 0.5),
-          });
+          const evt = this._tryCreatePlayerBumpEvent(list[i], list[j], nowMs);
+          if (evt) events.push(evt);
         }
       }
 
@@ -1762,24 +1905,29 @@
         } else {
           const nextX = clamp(p.x + p.hostBumpVx * dt, -500, 500);
           const nextZ = clamp(p.z + p.hostBumpVz * dt, -500, 500);
+          const floorOffset = p.hostBumpFloorOffset > 0.1
+            ? p.hostBumpFloorOffset
+            : Math.max(1.2, (p.scale || 2) * 0.79);
+          const floorRefY = p.hostBumpBaseY - floorOffset;
+
           if (hSpeed > 0.12) {
             if (hasNav) {
-              const gBoth = trySampleNavMesh(nextX, nextZ, p.hostBumpBaseY, 2.5);
+              const gBoth = trySampleNavMesh(nextX, nextZ, floorRefY, 2.5);
               if (gBoth !== null) {
                 p.x = round2(nextX);
                 p.z = round2(nextZ);
-                p.hostBumpBaseY = gBoth;
+                p.hostBumpBaseY = gBoth + floorOffset;
               } else {
-                const gX = trySampleNavMesh(nextX, p.z, p.hostBumpBaseY, 2.5);
+                const gX = trySampleNavMesh(nextX, p.z, floorRefY, 2.5);
                 if (gX !== null) {
                   p.x = round2(nextX);
-                  p.hostBumpBaseY = gX;
+                  p.hostBumpBaseY = gX + floorOffset;
                   p.hostBumpVz *= 0.2;
                 } else {
-                  const gZ = trySampleNavMesh(p.x, nextZ, p.hostBumpBaseY, 2.5);
+                  const gZ = trySampleNavMesh(p.x, nextZ, floorRefY, 2.5);
                   if (gZ !== null) {
                     p.z = round2(nextZ);
-                    p.hostBumpBaseY = gZ;
+                    p.hostBumpBaseY = gZ + floorOffset;
                     p.hostBumpVx *= 0.2;
                   } else {
                     p.hostBumpVx *= 0.2;
@@ -1799,8 +1947,13 @@
             if (p.y <= p.hostBumpBaseY) {
               p.y = round2(p.hostBumpBaseY);
               p.hostBumpVy = 0;
+              p.hostBumpInAir = false;
             }
             p.anim = p.y > p.hostBumpBaseY + 0.15 ? 'jump' : 'idle';
+          } else {
+            p.y = round2(p.hostBumpBaseY);
+            p.hostBumpInAir = false;
+            p.anim = 'idle';
           }
         }
 
@@ -1829,12 +1982,15 @@
           const b = list[j];
           if (b.eatenUntilMs > nowMs) continue;
 
-          const dx = a.x - b.x;
-          const dz = a.z - b.z;
           const dy = Math.abs(a.y - b.y);
-          const eatRadius = Math.max(2.4, (a.scale + b.scale) * 0.55);
+          const eatRadius = Math.max(2.6, (a.scale + b.scale) * 0.58);
           const maxVert = Math.max(3.5, Math.max(a.scale, b.scale) * 1.15);
-          if (dy > maxVert || (dx * dx + dz * dz) > eatRadius * eatRadius) continue;
+          const ax0 = a.hasPrevPos ? a.prevX : a.x;
+          const az0 = a.hasPrevPos ? a.prevZ : a.z;
+          const bx0 = b.hasPrevPos ? b.prevX : b.x;
+          const bz0 = b.hasPrevPos ? b.prevZ : b.z;
+          const approach = closestMovingApproach2D(ax0, az0, a.x, a.z, bx0, bz0, b.x, b.z);
+          if (dy > maxVert || approach.distSq > eatRadius * eatRadius) continue;
 
           const aBigger = (a.scaleLevel > b.scaleLevel) || (a.scale >= b.scale * 1.12);
           const bBigger = (b.scaleLevel > a.scaleLevel) || (b.scale >= a.scale * 1.12);
@@ -1912,6 +2068,9 @@
         p.x = spawnTile.x;
         p.y = SURVIVAL_FLOOR_Y + 0.5;
         p.z = spawnTile.z;
+        p.prevX = p.x;
+        p.prevZ = p.z;
+        p.hasPrevPos = true;
         p.scaleLevel = 1;
         p.scale = SURVIVAL_SCALES[0];
         p.alive = true;
@@ -2082,8 +2241,9 @@
           }
         }
 
-        if (sinceStart >= 2500 && p.y <= -12.5 && nowMs - p.lastFallHandledAtMs >= 1500) {
-          p.lastFallHandledAtMs = nowMs;
+        const monoFallMs = this._monoNow();
+        if (sinceStart >= 2500 && p.y <= -12.5 && (p.lastFallHandledAtMs === 0 || monoFallMs < p.lastFallHandledAtMs || monoFallMs - p.lastFallHandledAtMs >= 1500)) {
+          p.lastFallHandledAtMs = monoFallMs;
           const fallEvts = this._applySurvivalFall(p, nowMs);
           for (const fe of fallEvts) events.push(fe);
           if (!p.alive) continue;
@@ -2215,6 +2375,9 @@
       p.x = pick.x;
       p.y = SURVIVAL_FLOOR_Y + 2.0;
       p.z = pick.z;
+      p.prevX = p.x;
+      p.prevZ = p.z;
+      p.hasPrevPos = true;
 
       events.push({
         type: 'survival_respawn',

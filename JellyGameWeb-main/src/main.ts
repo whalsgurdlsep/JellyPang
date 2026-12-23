@@ -30,6 +30,7 @@ import {
   type VisualSettingsJson,
 } from './engine/WebGLRenderer.ts';
 import { SceneManager } from './scenes/SceneManager.ts';
+import { applyPendingRejoinRestore } from './scenes/WorldPlaySceneBase.ts';
 import type { CameraState, JellyDraw, MultiplayerSyncState, SceneContext } from './scenes/types.ts';
 
 interface WorldEntryJson {
@@ -553,6 +554,7 @@ async function bootstrap(): Promise<void> {
     playerDynamicMesh,
     remotePlayerClips,
     preparedWorldMatchId: null,
+    isRestarting: false,
     terrain,
     jellyDraws,
     spawnedDraws,
@@ -604,6 +606,7 @@ async function bootstrap(): Promise<void> {
       onMode2SpeedPct: null,
       onWorldJellyEatRequest: null,
       onHostWorldJellyConsumed: null,
+      onBumpContact: null,
     },
     getAnimatedMeshSync,
   };
@@ -743,6 +746,7 @@ async function bootstrap(): Promise<void> {
 
     if (command === Command.Restart && !restarting) {
       restarting = true;
+      sceneContext.isRestarting = true;
       seed = (seed + 1) >>> 0;
       void game.restart(seed).then(() => {
         renderer.resetCamera();
@@ -751,7 +755,30 @@ async function bootstrap(): Promise<void> {
         sceneContext.sceneTime = 0;
         orthographic = scene.visual.orthographic ?? true;
         previewLens = false;
+        sceneContext.preparedWorldMatchId = null;
+
+        if (sceneContext.mp.connected && sceneContext.mp.phase === 'playing') {
+          const isWorldSyncMode =
+            sceneContext.mp.selectedModeId === 'classic' || sceneContext.mp.selectedModeId === 'eat_battle';
+          if (isWorldSyncMode) {
+            const remoteSync = !sceneContext.mp.isHost;
+            game.getPhysics().setJellySyncConfig({
+              remoteSync,
+              onLocalJellyAbsorbed: remoteSync ? null : sceneContext.mp.onHostWorldJellyConsumed,
+              onRemoteJellyTouchRequest: remoteSync ? sceneContext.mp.onWorldJellyEatRequest : null,
+            });
+            if (sceneContext.mp.worldMatchId !== null) {
+              sceneContext.preparedWorldMatchId = sceneContext.mp.worldMatchId;
+            }
+          }
+        }
+
         restarting = false;
+        sceneContext.isRestarting = false;
+        if (sceneContext.mp.pendingRejoinRestore) {
+          applyPendingRejoinRestore(sceneContext);
+          renderer.resetCamera();
+        }
       });
     } else if (command === Command.Title) {
       renderer.resetCamera();
@@ -822,6 +849,7 @@ async function bootstrap(): Promise<void> {
   // Expose minimal read-only debug handle on window without polluting production behavior
   (window as unknown as Record<string, unknown>).__jellyDebug = {
     getScreen: () => ui.getScreen(),
+    isRestarting: () => restarting,
     getStatus: () => game.getSession().getState(),
     getPlayerPos: () => game.getPlayer().getPosition(),
     getPlayerVisual: () => playerVisual.getDebugState(),

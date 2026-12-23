@@ -175,6 +175,17 @@ export interface MultiplayerSyncState {
   onMode2SpeedPct: ((pct: number) => void) | null;
   onWorldJellyEatRequest: ((jellyId: number) => void) | null;
   onHostWorldJellyConsumed: ((jellyId: number, type: number, pos: Vec3) => void) | null;
+  onBumpContact:
+    | ((
+        targetId: string,
+        myX: number,
+        myY: number,
+        myZ: number,
+        targetX: number,
+        targetY: number,
+        targetZ: number
+      ) => void)
+    | null;
 }
 
 export interface SceneFrameInput {
@@ -211,6 +222,7 @@ export interface SceneContext {
   playerDynamicMesh: MeshBuffer;
   remotePlayerClips: RemotePlayerClips;
   preparedWorldMatchId: number | null;
+  isRestarting: boolean;
   terrain: readonly TerrainDraw[];
   jellyDraws: readonly JellyDraw[];
   spawnedDraws: readonly JellyDraw[];

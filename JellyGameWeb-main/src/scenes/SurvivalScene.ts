@@ -23,7 +23,10 @@ export class SurvivalScene implements IGameScene {
     return this.cameraOutput;
   }
 
+  private readonly lastBumpReportByTarget = new Map<string, number>();
+
   onEnter(ctx: SceneContext, _prevSceneId: SceneId | null): void {
+    this.lastBumpReportByTarget.clear();
     ctx.game.getPhysics().setJellySyncConfig({
       remoteSync: false,
       onLocalJellyAbsorbed: null,
@@ -105,11 +108,12 @@ export class SurvivalScene implements IGameScene {
             bump.vz = 0;
           }
         } else if (!bumpStunned) {
-          // Soft anti-clipping separation between bounces
+          // Client-assisted bump contact report + soft anti-clipping separation
           const avatars = ctx.mp.avatars;
           if (avatars && avatars.length > 0) {
             const myScale = Math.max(1.5, sl.scale || 2);
             const myRadius = Math.max(0.7, myScale * 0.4);
+            const myBumpR = Math.max(1.05, myScale * 0.54);
             const myId = ctx.mp.myId || '';
             let pushX = 0;
             let pushZ = 0;
@@ -117,12 +121,20 @@ export class SurvivalScene implements IGameScene {
               const av = avatars[i];
               if (!av.alive) continue;
               const avScale = Math.max(1.5, av.cscale || 2);
-              const maxVert = Math.max(1.8, Math.max(myScale, avScale) * 0.9);
+              const maxVert = Math.max(2.2, Math.max(myScale, avScale) * 1.0);
               if (Math.abs(sl.y - av.cy) > maxVert) continue;
               const dx = sl.x - av.cx;
               const dz = sl.z - av.cz;
-              const minDist = myRadius + Math.max(0.7, avScale * 0.4);
               const distSq = dx * dx + dz * dz;
+              const bumpMinDist = myBumpR + Math.max(1.05, avScale * 0.54);
+              if (distSq <= bumpMinDist * bumpMinDist && ctx.mp.onBumpContact) {
+                const prevAt = this.lastBumpReportByTarget.get(av.id) ?? 0;
+                if (input.now - prevAt >= 220) {
+                  this.lastBumpReportByTarget.set(av.id, input.now);
+                  ctx.mp.onBumpContact(av.id, sl.x, sl.y, sl.z, av.cx, av.cy, av.cz);
+                }
+              }
+              const minDist = myRadius + Math.max(0.7, avScale * 0.4);
               if (distSq >= minDist * minDist) continue;
               let nx: number;
               let nz: number;

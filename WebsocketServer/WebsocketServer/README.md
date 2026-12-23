@@ -15,8 +15,9 @@ dotnet run
 dotnet run --urls "http://0.0.0.0:5000"
 ```
 
-- 클라이언트는 상위 `JellyGameWeb-main/dist` 빌드 결과를 자동 탐색해 정적 서빙합니다(`npm.cmd run build` 필요).
+- 클라이언트는 상위 `JellyGameWeb-main/dist` 빌드 결과를 자동 탐색해 정적 서빙합니다(`JellyGameWeb-main`에서 `npm.cmd run build` 실행 필요, 엔트리 파일은 `Cache-Control: no-cache` 적용).
 - 개발 중에는 `JellyGameWeb-main`에서 `npm.cmd run dev`로 실행하면 `/api`, `/ws`가 `localhost:5000`으로 자동 프록시됩니다.
+- 방 잠금(`room_meta.locked = true`) 시 기존 참가자의 `sessionToken`을 기억해 경기 중 재접속(`rejoined: true`)을 허용하고, 외부 신규 유저는 `join_rejected`로 차단합니다.
 
 ## 주요 엔드포인트
 

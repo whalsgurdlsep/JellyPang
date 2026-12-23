@@ -2021,6 +2021,17 @@
               hostEngine.notifyHostJellyConsumed(jellyId, type, pos);
             }
           },
+          onBumpContact: (targetId, myX, myY, myZ, targetX, targetY, targetZ) =>
+            sendGameToHost({
+              type: 'bump_contact',
+              targetId,
+              x: myX,
+              y: myY,
+              z: myZ,
+              tx: targetX,
+              ty: targetY,
+              tz: targetZ,
+            }),
         });
       } catch (_) { /* ignore */ }
     }
@@ -2896,6 +2907,7 @@
       'vote_mode',
       'jelly_eat',
       'world_jelly_eat',
+      'bump_contact',
       'cleared',
       'restart',
       'survival_fall',
@@ -2987,7 +2999,7 @@
     }
 
     function applyPhaseData(msg) {
-      if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
+      // Do NOT sync clock from Host-relayed messages (only true Relay Server messages sync clock)
       const prevPhase = state.phase;
       if (msg.phase) state.phase = msg.phase;
       if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
@@ -3202,14 +3214,19 @@
           state.targetScaleLevel = msg.targetScaleLevel || null;
 
           applyPhaseData(msg);
-          if (
-            !state.isHost &&
-            state.phase === 'playing' &&
-            (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle') &&
-            Array.isArray(msg.worldJellies)
-          ) {
+          {
             const dbg = window.__jellyDebug;
-            if (dbg && typeof dbg.applyWorldJellies === 'function') {
+            const curScreen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+            const isRestarting = !!(dbg && typeof dbg.isRestarting === 'function' && dbg.isRestarting());
+            if (
+              !state.isHost &&
+              state.phase === 'playing' &&
+              curScreen >= 8 &&
+              !isRestarting &&
+              (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle') &&
+              Array.isArray(msg.worldJellies) &&
+              dbg && typeof dbg.applyWorldJellies === 'function'
+            ) {
               try { dbg.applyWorldJellies(msg.worldJellies, state.worldMatchId, state.worldSeed); } catch (_) { /* ignore */ }
             }
           }
@@ -3246,8 +3263,16 @@
                 };
                 syncMultiplayerToEngine();
                 const dbg = window.__jellyDebug;
-                if (dbg && typeof dbg.restoreBearForRejoin === 'function') {
-                  try { dbg.restoreBearForRejoin(me); } catch (_) { /* ignore */ }
+                const curScreen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+                const isRestarting = !!(dbg && typeof dbg.isRestarting === 'function' && dbg.isRestarting());
+                // Only apply immediately if already in Screen.Game and not mid-restart;
+                // otherwise main.ts applies pendingRejoinRestore right after game.restart() completes!
+                if (curScreen >= 8 && !isRestarting && dbg && typeof dbg.restoreBearForRejoin === 'function') {
+                  try {
+                    dbg.restoreBearForRejoin(me);
+                    state.pendingRejoinRestore = null;
+                    syncMultiplayerToEngine();
+                  } catch (_) { /* ignore */ }
                 }
               }
             }
@@ -3288,7 +3313,6 @@
           break;
 
         case 'player_eaten':
-          if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
           if (msg.content) {
             appendChat('', msg.content, true);
             showToast(msg.content);
@@ -3309,7 +3333,6 @@
 
         case 'players_snapshot':
           if (msg.room && state.activeServer && msg.room.toLowerCase() !== state.activeServer.toLowerCase()) return;
-          if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
           if (msg.phase && msg.phase !== state.phase) applyPhaseData(msg);
           else {
             if (typeof msg.readyCount === 'number') state.readyCount = msg.readyCount;
@@ -3336,7 +3359,9 @@
             Array.isArray(msg.worldJellies)
           ) {
             const dbg = window.__jellyDebug;
-            if (dbg && typeof dbg.applyWorldJellies === 'function') {
+            const curScreen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+            const isRestarting = !!(dbg && typeof dbg.isRestarting === 'function' && dbg.isRestarting());
+            if (curScreen >= 8 && !isRestarting && dbg && typeof dbg.applyWorldJellies === 'function') {
               try {
                 dbg.applyWorldJellies(msg.worldJellies, state.worldMatchId, state.worldSeed);
               } catch (_) { /* ignore */ }
@@ -3843,6 +3868,11 @@
     function sendCurrentStateNow(fromBgPhysics = false) {
       if (!state.connected) return;
       if (state.awaitingRejoinWelcome || state.pendingRejoinRestore) return;
+      const dbgCheck = window.__jellyDebug;
+      const curScreen = dbgCheck && typeof dbgCheck.getScreen === 'function' ? dbgCheck.getScreen() : 0;
+      const isRestarting = !!(dbgCheck && typeof dbgCheck.isRestarting === 'function' && dbgCheck.isRestarting());
+      // Never overwrite Host's saved/bumped position with pre-game default spawn while in Prologue/GameLoading
+      if (state.phase === 'playing' && (curScreen < 8 || isRestarting)) return;
       // Mode 3 (Survival) sends local survival arena character state
       if (state.phase === 'playing' && state.selectedModeId === 'survival') {
         const sl = state.survivalLocal;
@@ -4117,7 +4147,12 @@
       }
 
       if (state.connected) {
-        if ((state.prevScreen >= 8 && screen === 7) || (state.prevScore > 0 && status.score === 0)) {
+        if (
+          state.phase !== 'playing' &&
+          !state.awaitingRejoinWelcome &&
+          !state.pendingRejoinRestore &&
+          ((state.prevScreen >= 8 && screen === 7) || (state.prevScore > 0 && status.score === 0))
+        ) {
           state.clearSent = false;
           sendGameToHost({ type: 'restart' });
         }

@@ -179,6 +179,7 @@ export class Game {
 
   applyBounceImpulse(dx: number, dz: number, hopVy: number, seconds: number): void {
     const dt = Math.max(0.001, Math.min(0.1, seconds));
+    this.inputAxes = { x: 0, y: 0 };
     if (hopVy > 0) {
       this.motor.applyVerticalImpulse(hopVy);
     }

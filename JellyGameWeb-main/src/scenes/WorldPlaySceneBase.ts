@@ -27,7 +27,7 @@ const TARGET_COLOR_TO_ENUM: Readonly<Record<string, ColorType>> = {
 
 export function applyPendingRejoinRestore(ctx: SceneContext): void {
   const r = ctx.mp.pendingRejoinRestore;
-  if (!r) return;
+  if (!r || ctx.isRestarting || !ctx.ui.hasWorld()) return;
   ctx.game.getSession().restoreBearForRejoin(r.scaleLevel, r.scale, r.r, r.g, r.b, r.score);
   if (r.scale > 0) {
     ctx.game.getPhysics().setPlayerScale(r.scale);
@@ -40,6 +40,7 @@ export function applyPendingRejoinRestore(ctx: SceneContext): void {
 }
 
 export function syncWorldMatchAndJellies(ctx: SceneContext, applySharedGoal: boolean): void {
+  if (ctx.isRestarting) return;
   const physics = ctx.game.getPhysics();
   if (!ctx.mp.connected) {
     physics.setJellySyncConfig({
@@ -143,12 +144,15 @@ export function buildPlayInput(
   return input;
 }
 
+const lastBumpReportByTarget = new Map<string, number>();
+
 function stepLocalBumpAndAntiClip(ctx: SceneContext, rawSeconds: number, nowMs: number): void {
   if (!ctx.mp.connected || ctx.mp.phase !== 'playing') {
     ctx.localBump.vx = 0;
     ctx.localBump.vz = 0;
     ctx.localBump.pendingHopVy = 0;
     ctx.localBump.stunUntilMs = 0;
+    if (lastBumpReportByTarget.size > 0) lastBumpReportByTarget.clear();
     return;
   }
 
@@ -168,7 +172,7 @@ function stepLocalBumpAndAntiClip(ctx: SceneContext, rawSeconds: number, nowMs: 
     return;
   }
 
-  // Soft anti-clipping separation during cooldown between bounces
+  // Client-assisted bump contact report (eliminates cross-PC latency misses) + soft anti-clipping
   if (bump.stunUntilMs > nowMs) return;
   const avatars = ctx.mp.avatars;
   if (!avatars || avatars.length === 0) return;
@@ -178,6 +182,7 @@ function stepLocalBumpAndAntiClip(ctx: SceneContext, rawSeconds: number, nowMs: 
   const myScale = Math.max(1.5, status.modelScale || 2);
   const myLevel = Math.max(1, status.level || 1);
   const myRadius = Math.max(0.7, myScale * 0.4);
+  const myBumpR = Math.max(1.05, myScale * 0.54);
   const now = ctx.mp.serverNowMs;
   const isEatBattle = ctx.mp.selectedModeId === 'eat_battle';
   if (isEatBattle && ctx.mp.myEatenUntilMs > now) return;
@@ -194,20 +199,29 @@ function stepLocalBumpAndAntiClip(ctx: SceneContext, rawSeconds: number, nowMs: 
     const avScale = Math.max(1.5, av.cscale || 2);
     const avLevel = Math.max(1, av.scaleLevel || 1);
 
-    // Exception in Mode 2 (eat_battle): skip push whenever either player can eat the other
+    // Exception in Mode 2 (eat_battle): skip push & bounce whenever either player can eat the other
     if (isEatBattle) {
       const iCanEat = (myLevel > avLevel || myScale >= avScale * 1.12) && av.shieldUntilMs <= now;
       const theyCanEat = (avLevel > myLevel || avScale >= myScale * 1.12) && ctx.mp.myShieldUntilMs <= now;
       if (iCanEat || theyCanEat) continue;
     }
 
-    const maxVert = Math.max(1.8, Math.max(myScale, avScale) * 0.9);
+    const maxVert = Math.max(2.2, Math.max(myScale, avScale) * 1.0);
     if (Math.abs(myPos.y - av.cy) > maxVert) continue;
 
     const dx = myPos.x - av.cx;
     const dz = myPos.z - av.cz;
-    const minDist = myRadius + Math.max(0.7, avScale * 0.4);
     const distSq = dx * dx + dz * dz;
+    const bumpMinDist = myBumpR + Math.max(1.05, avScale * 0.54);
+    if (distSq <= bumpMinDist * bumpMinDist && ctx.mp.onBumpContact) {
+      const prevAt = lastBumpReportByTarget.get(av.id) ?? 0;
+      if (nowMs - prevAt >= 220) {
+        lastBumpReportByTarget.set(av.id, nowMs);
+        ctx.mp.onBumpContact(av.id, myPos.x, myPos.y, myPos.z, av.cx, av.cy, av.cz);
+      }
+    }
+
+    const minDist = myRadius + Math.max(0.7, avScale * 0.4);
     if (distSq >= minDist * minDist) continue;
 
     let nx: number;
