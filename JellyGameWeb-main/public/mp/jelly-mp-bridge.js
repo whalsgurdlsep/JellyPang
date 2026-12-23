@@ -1740,6 +1740,22 @@
       try {
         let t = sessionStorage.getItem('jelly_mp_session_token');
         if (t && t.length >= 8) return t;
+        // If a previous tab in a match was closed (>2.2s ago), inherit its token so closing & reopening the tab can rejoin!
+        const lastRaw = localStorage.getItem('jelly_mp_last_match_session');
+        if (lastRaw) {
+          try {
+            const last = JSON.parse(lastRaw);
+            if (last && last.token && last.room && (Date.now() - (last.atMs || 0)) < 300000) {
+              const aliveAt = Number(localStorage.getItem(`jelly_mp_tab_alive_${last.token}`) || '0');
+              if (Date.now() - aliveAt > 2200) {
+                t = last.token;
+                sessionStorage.setItem('jelly_mp_session_token', t);
+                sessionStorage.setItem('jelly_mp_rejoin_room', last.room);
+                return t;
+              }
+            }
+          } catch (_) { /* ignore */ }
+        }
         t = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
           ? crypto.randomUUID().replace(/-/g, '')
           : `tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
@@ -1756,8 +1772,23 @@
 
     function setStoredRejoinRoom(roomId) {
       try {
-        if (roomId) sessionStorage.setItem('jelly_mp_rejoin_room', roomId);
-        else sessionStorage.removeItem('jelly_mp_rejoin_room');
+        if (roomId) {
+          sessionStorage.setItem('jelly_mp_rejoin_room', roomId);
+          localStorage.setItem('jelly_mp_last_match_session', JSON.stringify({
+            token: state.sessionToken,
+            room: roomId,
+            atMs: Date.now(),
+          }));
+        } else {
+          sessionStorage.removeItem('jelly_mp_rejoin_room');
+          const lastRaw = localStorage.getItem('jelly_mp_last_match_session');
+          if (lastRaw) {
+            const last = JSON.parse(lastRaw);
+            if (last && last.token === state.sessionToken) {
+              localStorage.removeItem('jelly_mp_last_match_session');
+            }
+          }
+        }
       } catch (_) { /* ignore */ }
     }
 
@@ -1769,6 +1800,8 @@
       myId: null,
       sessionToken: getOrCreateSessionToken(),
       rejoinableRoom: getStoredRejoinRoom(),
+      awaitingRejoinWelcome: false,
+      pendingRejoinRestore: null,
       hostId: null,
       isHost: false,
       roomPeers: [],
@@ -1953,6 +1986,11 @@
           myAssignedColor: state.myAssignedColor,
           myEatenUntilMs: state.myEatenUntilMs,
           myShieldUntilMs: state.myShieldUntilMs,
+          pendingRejoinRestore: state.pendingRejoinRestore,
+          onRejoinRestoreApplied: () => {
+            state.pendingRejoinRestore = null;
+            sendCurrentStateNow();
+          },
           baseMoveSpeed: state.baseMoveSpeed,
           survival: state.survival,
           survivalLocal: state.survivalLocal,
@@ -2422,7 +2460,8 @@
         const name = document.createElement('span');
         name.className = 'mp-player-name';
         const hostCrown = p.id === state.hostId ? '👑 ' : '';
-        name.textContent = isMe ? `${hostCrown}${p.name} (나)` : `${hostCrown}${p.name}`;
+        const dcBadge = p.disconnected ? '🔌 ' : '';
+        name.textContent = isMe ? `${hostCrown}${p.name} (나)` : `${hostCrown}${dcBadge}${p.name}`;
 
         left.appendChild(dot);
         left.appendChild(name);
@@ -3075,6 +3114,7 @@
             eatenUntilMs: p.eatenUntilMs || 0,
             shieldUntilMs: p.shieldUntilMs || 0,
             alive: p.alive !== false,
+            disconnected: !!p.disconnected,
             paintCount: p.paintCount || 0,
             animOffset: Math.random() * 5,
           };
@@ -3096,6 +3136,7 @@
           av.eatenUntilMs = p.eatenUntilMs || 0;
           av.shieldUntilMs = p.shieldUntilMs || 0;
           av.alive = p.alive !== false;
+          av.disconnected = !!p.disconnected;
           av.paintCount = p.paintCount || 0;
         }
       }
@@ -3116,6 +3157,8 @@
         try { old.close(); } catch (_) { /* ignore */ }
       }
       state.connected = false;
+      state.awaitingRejoinWelcome = false;
+      state.pendingRejoinRestore = null;
       state.hostId = null;
       state.isHost = false;
       state.roomPeers = [];
@@ -3172,20 +3215,49 @@
           }
           if (Array.isArray(msg.players)) syncSnapshot(msg.players);
 
-          // Restore local bear state on mid-match rejoin (Classic / EatBattle)
+          // Restore local bear state on mid-match rejoin (Classic / EatBattle / ColorPaint / Survival)
+          state.awaitingRejoinWelcome = false;
           if (msg.rejoined && state.phase === 'playing' && Array.isArray(msg.players)) {
             const me = msg.players.find((pl) => pl.id === state.myId);
-            if (me && (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle')) {
-              const dbg = window.__jellyDebug;
-              if (dbg && typeof dbg.restoreBearForRejoin === 'function') {
-                try { dbg.restoreBearForRejoin(me); } catch (_) { /* ignore */ }
+            if (me) {
+              if (state.selectedModeId === 'survival') {
+                state.pendingRejoinRestore = null;
+                state.survivalLocal.x = typeof me.x === 'number' ? me.x : 0;
+                state.survivalLocal.y = typeof me.y === 'number' ? me.y : 2.0;
+                state.survivalLocal.z = typeof me.z === 'number' ? me.z : 0;
+                state.survivalLocal.vy = 0;
+                state.survivalLocal.level = me.scaleLevel || 1;
+                state.survivalLocal.scale = me.scale || 2.0;
+                state.survivalLocal.alive = me.alive !== false;
+                state.survivalLocal.camTargetX = state.survivalLocal.x;
+                state.survivalLocal.camTargetZ = state.survivalLocal.z;
+                state.survivalLocal.initialized = true;
+              } else {
+                state.pendingRejoinRestore = {
+                  x: typeof me.x === 'number' ? me.x : 0,
+                  y: typeof me.y === 'number' ? me.y : 0,
+                  z: typeof me.z === 'number' ? me.z : 0,
+                  scale: typeof me.scale === 'number' ? me.scale : 2.0,
+                  scaleLevel: typeof me.scaleLevel === 'number' ? me.scaleLevel : 1,
+                  r: typeof me.r === 'number' ? me.r : 255,
+                  g: typeof me.g === 'number' ? me.g : 255,
+                  b: typeof me.b === 'number' ? me.b : 255,
+                  score: me.score || 0,
+                };
+                syncMultiplayerToEngine();
+                const dbg = window.__jellyDebug;
+                if (dbg && typeof dbg.restoreBearForRejoin === 'function') {
+                  try { dbg.restoreBearForRejoin(me); } catch (_) { /* ignore */ }
+                }
               }
             }
           }
 
           updateUiChrome();
           renderPlayersList(true);
-          sendCurrentStateNow();
+          if (!state.pendingRejoinRestore) {
+            sendCurrentStateNow();
+          }
           if (!alreadySyncedThisRoom) {
             state.lastWelcomedRoom = state.activeServer;
             const roleSuffix = state.isHost ? ' (👑 방장)' : '';
@@ -3492,11 +3564,12 @@
                 peers: state.roomPeers,
               });
             } else {
+              state.awaitingRejoinWelcome = !!msg.rejoined;
               updateUiChrome();
               sendJson({
                 type: 'relay',
                 target: 'host',
-                payload: { type: 'request_sync' },
+                payload: { type: 'request_sync', sessionToken: state.sessionToken },
               });
             }
             break;
@@ -3523,7 +3596,7 @@
             const leftId = msg.clientId || msg.senderId;
             if (state.isHost && hostEngine && leftId) {
               hostEngine.onPeerLeft(leftId, msg.sender, msg.clientType);
-            } else if (msg.clientType === 'game' && leftId) {
+            } else if (msg.clientType === 'game' && leftId && state.phase !== 'playing') {
               state.avatars.delete(leftId);
             }
             if (msg.clientType === 'chat' && msg.content) {
@@ -3744,6 +3817,13 @@
     });
 
     setInterval(() => {
+      try { localStorage.setItem(`jelly_mp_tab_alive_${state.sessionToken}`, String(Date.now())); } catch (_) { /* ignore */ }
+    }, 1000);
+    window.addEventListener('beforeunload', () => {
+      try { localStorage.removeItem(`jelly_mp_tab_alive_${state.sessionToken}`); } catch (_) { /* ignore */ }
+    });
+
+    setInterval(() => {
       if (state.connected) sendCurrentStateNow();
     }, 150);
 
@@ -3762,6 +3842,7 @@
 
     function sendCurrentStateNow(fromBgPhysics = false) {
       if (!state.connected) return;
+      if (state.awaitingRejoinWelcome || state.pendingRejoinRestore) return;
       // Mode 3 (Survival) sends local survival arena character state
       if (state.phase === 'playing' && state.selectedModeId === 'survival') {
         const sl = state.survivalLocal;
@@ -4179,11 +4260,12 @@
           }
         }
 
+        const dcPrefix = av.disconnected ? '🔌 ' : '';
         const label = av.cleared && av.clearRank > 0
-          ? `🏆 ${av.clearRank}등 ${av.name}`
+          ? `🏆 ${av.clearRank}등 ${dcPrefix}${av.name}`
           : isPaint
-            ? `${av.name} 🎨${av.paintCount || 0}`
-            : `${av.name} Lv.${av.scaleLevel}${battleTag}`;
+            ? `${dcPrefix}${av.name} 🎨${av.paintCount || 0}`
+            : `${dcPrefix}${av.name} Lv.${av.scaleLevel}${battleTag}`;
         const metrics = ctx2d.measureText(label);
         const padX = 10 * dpr, dotR = 4 * dpr;
         const boxW = metrics.width + padX * 2 + dotR * 2 + 6 * dpr;

@@ -593,6 +593,8 @@ async function bootstrap(): Promise<void> {
       myAssignedColor: null,
       myEatenUntilMs: 0,
       myShieldUntilMs: 0,
+      pendingRejoinRestore: null,
+      onRejoinRestoreApplied: null,
       baseMoveSpeed: 14,
       survival: null,
       survivalLocal: null,

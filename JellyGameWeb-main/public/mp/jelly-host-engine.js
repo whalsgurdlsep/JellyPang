@@ -418,6 +418,9 @@
         votedModeId: null,
         isReady: false,
         alive: true,
+        disconnected: false,
+        disconnectedAtMs: 0,
+        justRejoined: false,
         survivalJelliesEaten: 0,
         lastFallHandledAtMs: 0,
         lastStateAtMs: 0,
@@ -425,6 +428,11 @@
         survivalAirSinceMs: 0,
         survivalHostFallActive: false,
         survivalHostVy: 0,
+        hostBumpVx: 0,
+        hostBumpVz: 0,
+        hostBumpVy: 0,
+        hostBumpDecay: 7.2,
+        hostBumpBaseY: 0,
         paintCount: 0,
         assignedR: null,
         assignedG: null,
@@ -511,6 +519,7 @@
           rec.votedModeId = cp.votedModeId || null;
           rec.isReady = !!cp.isReady;
           rec.alive = cp.alive !== false;
+          rec.disconnected = !!cp.disconnected;
           rec.survivalJelliesEaten = cp.survivalProgress || 0;
           rec.paintCount = cp.paintCount || 0;
           rec.assignedR = typeof cp.assignedR === 'number' ? cp.assignedR : null;
@@ -591,15 +600,53 @@
         this.room.colorPaint = { jellies };
       }
 
+      // Preserve already-disconnected players from snapshot during an active match
+      if (this.room.phase === 'playing') {
+        for (const cp of Array.isArray(cs.players) ? cs.players : []) {
+          if (cp.disconnected && !this.players.has(cp.id)) {
+            const ghost = this._createPlayerRecord(cp.id, cp.name, cp.sessionToken || null);
+            Object.assign(ghost, {
+              x: cp.x || 0, y: cp.y || 0, z: cp.z || 0, yaw: cp.yaw || 0,
+              scale: cp.scale || 2.0, scaleLevel: cp.scaleLevel || 1,
+              r: typeof cp.r === 'number' ? cp.r : 255,
+              g: typeof cp.g === 'number' ? cp.g : 255,
+              b: typeof cp.b === 'number' ? cp.b : 255,
+              anim: 'idle', score: cp.score || 0, cleared: !!cp.cleared, clearRank: cp.clearRank || 0,
+              kills: cp.kills || 0, deaths: cp.deaths || 0,
+              alive: cp.alive !== false, disconnected: true, disconnectedAtMs: nowMs,
+              isBackground: true, survivalJelliesEaten: cp.survivalProgress || 0,
+              paintCount: cp.paintCount || 0,
+              assignedR: typeof cp.assignedR === 'number' ? cp.assignedR : null,
+              assignedG: typeof cp.assignedG === 'number' ? cp.assignedG : null,
+              assignedB: typeof cp.assignedB === 'number' ? cp.assignedB : null,
+            });
+            this.players.set(ghost.id, ghost);
+          }
+        }
+      }
+
       // Evaluate departure rollback caused by the previous host leaving
       if (departedHostId) {
         const prevHostCache = cachedById.get(departedHostId);
         if (this.room.phase === 'playing' && prevHostCache && prevHostCache.sessionToken) {
-          this.room.disconnectedByToken.set(prevHostCache.sessionToken, {
-            ...prevHostCache,
-            survivalJelliesEaten: prevHostCache.survivalProgress || 0,
-            disconnectedAtMs: nowMs,
+          const ghost = this._createPlayerRecord(prevHostCache.id, prevHostCache.name, prevHostCache.sessionToken);
+          Object.assign(ghost, {
+            x: prevHostCache.x || 0, y: prevHostCache.y || 0, z: prevHostCache.z || 0, yaw: prevHostCache.yaw || 0,
+            scale: prevHostCache.scale || 2.0, scaleLevel: prevHostCache.scaleLevel || 1,
+            r: typeof prevHostCache.r === 'number' ? prevHostCache.r : 255,
+            g: typeof prevHostCache.g === 'number' ? prevHostCache.g : 255,
+            b: typeof prevHostCache.b === 'number' ? prevHostCache.b : 255,
+            anim: 'idle', score: prevHostCache.score || 0, cleared: !!prevHostCache.cleared, clearRank: prevHostCache.clearRank || 0,
+            kills: prevHostCache.kills || 0, deaths: prevHostCache.deaths || 0,
+            alive: prevHostCache.alive !== false, disconnected: true, disconnectedAtMs: nowMs,
+            isBackground: true, survivalJelliesEaten: prevHostCache.survivalProgress || 0,
+            paintCount: prevHostCache.paintCount || 0,
+            assignedR: typeof prevHostCache.assignedR === 'number' ? prevHostCache.assignedR : null,
+            assignedG: typeof prevHostCache.assignedG === 'number' ? prevHostCache.assignedG : null,
+            assignedB: typeof prevHostCache.assignedB === 'number' ? prevHostCache.assignedB : null,
           });
+          this.players.set(ghost.id, ghost);
+          this.room.disconnectedByToken.set(prevHostCache.sessionToken, ghost);
         }
         const wasReady = !!(prevHostCache && prevHostCache.isReady);
         const hadVoted = !!(prevHostCache && prevHostCache.votedModeId);
@@ -736,13 +783,29 @@
       const nowMs = this._now();
       let rejoined = false;
 
-      if (
-        this.room.phase === 'playing' &&
-        peer.sessionToken &&
-        this.room.disconnectedByToken.has(peer.sessionToken)
-      ) {
-        const saved = this.room.disconnectedByToken.get(peer.sessionToken);
+      // Find existing disconnected player matching sessionToken (either still standing in this.players or in disconnectedByToken)
+      let saved = null;
+      let oldIdToRemove = null;
+      if (this.room.phase === 'playing' && peer.sessionToken) {
+        for (const [pid, existing] of this.players.entries()) {
+          if (existing.disconnected && existing.sessionToken === peer.sessionToken) {
+            saved = existing;
+            oldIdToRemove = pid;
+            break;
+          }
+        }
+        if (!saved && this.room.disconnectedByToken.has(peer.sessionToken)) {
+          saved = this.room.disconnectedByToken.get(peer.sessionToken);
+        }
+      }
+
+      if (saved) {
+        if (oldIdToRemove && oldIdToRemove !== peer.id) {
+          this.players.delete(oldIdToRemove);
+        }
         this.room.disconnectedByToken.delete(peer.sessionToken);
+
+        const oldPlayerId = oldIdToRemove || saved.id;
         const rec = this._createPlayerRecord(peer.id, peer.nickname || saved.name, peer.sessionToken);
         rec.x = typeof saved.x === 'number' ? saved.x : 0;
         rec.y = typeof saved.y === 'number' ? saved.y : 0;
@@ -763,6 +826,9 @@
           ? Math.max(saved.shieldUntilMs || 0, nowMs + 2500)
           : (saved.shieldUntilMs || 0);
         rec.alive = saved.alive !== false;
+        rec.disconnected = false;
+        rec.disconnectedAtMs = 0;
+        rec.justRejoined = true;
         rec.survivalJelliesEaten = saved.survivalJelliesEaten || saved.survivalProgress || 0;
         rec.paintCount = saved.paintCount || 0;
         rec.assignedR = typeof saved.assignedR === 'number' ? saved.assignedR : null;
@@ -770,7 +836,7 @@
         rec.assignedB = typeof saved.assignedB === 'number' ? saved.assignedB : null;
         rec.lastStateAtMs = nowMs;
 
-        // Mode 3: cancel reconnect-grace end timer and place on a safe tile if saved tile is gone
+        // Mode 3: cancel reconnect-grace end timer and place on a safe tile ONLY if saved tile is gone
         if (this.room.selectedModeId === 'survival') {
           this.room.survivalPendingEndAtMs = null;
           if (rec.alive && this.room.survival) {
@@ -791,10 +857,10 @@
         }
 
         // Mode 4: transfer painted jelly ownership from old clientId to rejoined clientId
-        if (this.room.selectedModeId === 'color_paint' && this.room.colorPaint && saved.id) {
+        if (this.room.selectedModeId === 'color_paint' && this.room.colorPaint && oldPlayerId) {
           let count = 0;
           for (const j of this.room.colorPaint.jellies) {
-            if (j.ownerId === saved.id) {
+            if (j.ownerId === oldPlayerId) {
               j.ownerId = peer.id;
             }
             if (j.ownerId === peer.id) count++;
@@ -809,12 +875,16 @@
           {
             type: 'system',
             serverTimeMs: nowMs,
-            content: `🔄 ${rec.name} 님이 경기에 재접속했습니다!`,
+            content: `🔄 ${rec.name} 님이 원래 위치에서 경기에 재접속했습니다!`,
           },
           { includeChat: true }
         );
       } else if (!this.players.has(peer.id)) {
         this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname, peer.sessionToken));
+      } else {
+        const existing = this.players.get(peer.id);
+        if (peer.sessionToken && !existing.sessionToken) existing.sessionToken = peer.sessionToken;
+        rejoined = !!existing.justRejoined;
       }
 
       // If waiting countdown is running and new join breaks majority, cancel countdown
@@ -843,24 +913,31 @@
       const hadVoted = !!(leaving && (leaving.votedModeId || this.room.votes.has(peerId)));
       const displayName = leaving?.name || peerName || '플레이어';
 
-      // Save match state by sessionToken so existing participant can rejoin mid-match
+      // During an active match, keep the player's bear standing in place waiting for reconnect!
       if (this.room.phase === 'playing' && leaving && leaving.sessionToken) {
-        this.room.disconnectedByToken.set(leaving.sessionToken, {
-          ...leaving,
-          disconnectedAtMs: nowMs,
+        leaving.disconnected = true;
+        leaving.disconnectedAtMs = nowMs;
+        leaving.isBackground = true;
+        leaving.anim = 'idle';
+        this.room.disconnectedByToken.set(leaving.sessionToken, leaving);
+
+        this._emitToAll({
+          type: 'system',
+          serverTimeMs: nowMs,
+          content: `🔌 ${displayName} 님의 연결이 끊겼습니다. (그 자리에 대기 · 재접속 가능)`,
+        });
+      } else {
+        this.players.delete(peerId);
+        this._emitToAll({
+          type: 'player_left',
+          playerId: peerId,
+          serverTimeMs: nowMs,
+          content: `👋 ${displayName} 님이 퇴장했습니다.`,
         });
       }
 
-      this.players.delete(peerId);
       this.room.readyPlayers.delete(peerId);
       this.room.votes.delete(peerId);
-
-      this._emitToAll({
-        type: 'player_left',
-        playerId: peerId,
-        serverTimeMs: nowMs,
-        content: `👋 ${displayName} 님이 퇴장했습니다.`,
-      });
 
       this._evaluateDepartureRollback(peerId, displayName, wasReady, hadVoted, nowMs);
       this._syncRoomMeta();
@@ -901,20 +978,21 @@
           );
         }
       } else if (this.room.phase === 'playing' && this.room.selectedModeId === 'survival') {
-        const survivors = Array.from(this.players.values()).filter((p) => p.alive);
-        if (survivors.length <= 1) {
-          if (survivors.length === 1 && this.room.disconnectedByToken.size > 0) {
-            // Allow 10s reconnect grace window before declaring sole survivor winner
+        const connectedSurvivors = Array.from(this.players.values()).filter((p) => p.alive && !p.disconnected);
+        const disconnectedSurvivors = Array.from(this.players.values()).filter((p) => p.alive && p.disconnected);
+        if (connectedSurvivors.length <= 1) {
+          if (connectedSurvivors.length === 1 && disconnectedSurvivors.length > 0) {
+            // Allow 10s reconnect grace window before declaring sole connected survivor winner
             if (this.room.survivalPendingEndAtMs === null) {
               this.room.survivalPendingEndAtMs = nowMs + 10000;
               this._emitToAll({
                 type: 'system',
                 serverTimeMs: nowMs,
-                content: `⏳ ${departedName} 님 퇴장 — 10초 내 재접속하지 않으면 우승 처리됩니다.`,
+                content: `⏳ ${departedName} 님 연결 끊김 — 10초 내 재접속하지 않으면 우승 처리됩니다.`,
               });
             }
           } else {
-            const winner = survivors[0] || null;
+            const winner = connectedSurvivors[0] || null;
             this.room.phase = 'ended';
             this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
             this.room.survivalPendingEndAtMs = null;
@@ -939,18 +1017,31 @@
       if (!this.active || !payload || typeof payload.type !== 'string') return;
       const nowMs = this._now();
 
+      if (payload.type === 'request_sync') {
+        if (!this.players.has(senderId)) {
+          this.onPeerJoined({
+            id: senderId,
+            nickname: senderName,
+            clientType: 'game',
+            sessionToken: payload.sessionToken || null,
+          });
+          return;
+        }
+        const existing = this.players.get(senderId);
+        this._emitToOne(senderId, this._buildWelcomePayload(senderId, !!existing.justRejoined));
+        return;
+      }
+
       if (!this.players.has(senderId)) {
-        this.players.set(senderId, this._createPlayerRecord(senderId, senderName));
+        this.players.set(senderId, this._createPlayerRecord(senderId, senderName, payload.sessionToken || null));
       }
       const p = this.players.get(senderId);
       if (senderName && !p.name) p.name = senderName;
 
       switch (payload.type) {
-        case 'request_sync':
-          this._emitToOne(senderId, this._buildWelcomePayload(senderId));
-          break;
-
         case 'state':
+          if (p.disconnected) return;
+          p.justRejoined = false;
           this._handleState(p, payload, nowMs);
           break;
 
@@ -1309,6 +1400,11 @@
           for (const be of bumpEvts) this._emitToAll(be);
         }
 
+        // Simulate bounce physics directly for disconnected players standing in the world
+        if (this.room.phase === 'playing') {
+          this._stepDisconnectedPlayerBumps(dt);
+        }
+
         // Check survival 10s reconnect-grace timeout
         if (
           this.room.phase === 'playing' &&
@@ -1317,9 +1413,9 @@
           nowMs >= this.room.survivalPendingEndAtMs
         ) {
           this.room.survivalPendingEndAtMs = null;
-          const alive = Array.from(this.players.values()).filter((p) => p.alive);
-          if (alive.length <= 1) {
-            const winner = alive[0] || null;
+          const connectedAlive = Array.from(this.players.values()).filter((p) => p.alive && !p.disconnected);
+          if (connectedAlive.length <= 1) {
+            const winner = connectedAlive[0] || null;
             this.room.phase = 'ended';
             this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
             this.room.winnerId = winner ? winner.id : null;
@@ -1373,7 +1469,11 @@
       if (this.room.bumpCooldowns) this.room.bumpCooldowns.clear();
       if (this.room.disconnectedByToken) this.room.disconnectedByToken.clear();
 
-      for (const p of this.players.values()) {
+      for (const [pid, p] of Array.from(this.players.entries())) {
+        if (p.disconnected) {
+          this.players.delete(pid);
+          continue;
+        }
         p.isReady = false;
         p.votedModeId = null;
         p.cleared = false;
@@ -1383,6 +1483,8 @@
         p.eatenUntilMs = 0;
         p.shieldUntilMs = 0;
         p.alive = true;
+        p.disconnected = false;
+        p.justRejoined = false;
         p.survivalJelliesEaten = 0;
         p.paintCount = 0;
         p.assignedR = null;
@@ -1598,6 +1700,22 @@
           const hopA = round2(clamp(baseHop * Math.pow(ratioA, 0.45), 2.8, 8.0));
           const hopB = round2(clamp(baseHop * Math.pow(ratioB, 0.45), 2.8, 8.0));
 
+          // Disconnected players have no running client, so Host directly applies the bounce impulse to them
+          if (a.disconnected) {
+            a.hostBumpVx = nx * speedA;
+            a.hostBumpVz = nz * speedA;
+            a.hostBumpDecay = decay;
+            a.hostBumpVy = hopA;
+            a.hostBumpBaseY = a.y;
+          }
+          if (b.disconnected) {
+            b.hostBumpVx = -nx * speedB;
+            b.hostBumpVz = -nz * speedB;
+            b.hostBumpDecay = decay;
+            b.hostBumpVy = hopB;
+            b.hostBumpBaseY = b.y;
+          }
+
           events.push({
             type: 'player_bump',
             serverTimeMs: nowMs,
@@ -1620,6 +1738,80 @@
       }
 
       return events;
+    }
+
+    _stepDisconnectedPlayerBumps(dt) {
+      const isSurvival = this.room.selectedModeId === 'survival';
+      const hasNav = navCache.loaded && navCache.navTris.length > 0;
+
+      for (const p of this.players.values()) {
+        if (!p.disconnected || !p.alive) continue;
+        const hSpeed = Math.hypot(p.hostBumpVx || 0, p.hostBumpVz || 0);
+        const hasVert = Math.abs(p.hostBumpVy || 0) > 0.05 || (!isSurvival && p.y > (p.hostBumpBaseY || 0) + 0.02);
+        if (hSpeed <= 0.12 && !hasVert) continue;
+
+        if (isSurvival) {
+          if (hSpeed > 0.12) {
+            p.x = round2(clamp(p.x + p.hostBumpVx * dt, -500, 500));
+            p.z = round2(clamp(p.z + p.hostBumpVz * dt, -500, 500));
+          }
+          if (p.hostBumpVy > 0) {
+            p.survivalHostVy = Math.max(p.survivalHostVy || 0, p.hostBumpVy);
+            p.hostBumpVy = 0;
+          }
+        } else {
+          const nextX = clamp(p.x + p.hostBumpVx * dt, -500, 500);
+          const nextZ = clamp(p.z + p.hostBumpVz * dt, -500, 500);
+          if (hSpeed > 0.12) {
+            if (hasNav) {
+              const gBoth = trySampleNavMesh(nextX, nextZ, p.hostBumpBaseY, 2.5);
+              if (gBoth !== null) {
+                p.x = round2(nextX);
+                p.z = round2(nextZ);
+                p.hostBumpBaseY = gBoth;
+              } else {
+                const gX = trySampleNavMesh(nextX, p.z, p.hostBumpBaseY, 2.5);
+                if (gX !== null) {
+                  p.x = round2(nextX);
+                  p.hostBumpBaseY = gX;
+                  p.hostBumpVz *= 0.2;
+                } else {
+                  const gZ = trySampleNavMesh(p.x, nextZ, p.hostBumpBaseY, 2.5);
+                  if (gZ !== null) {
+                    p.z = round2(nextZ);
+                    p.hostBumpBaseY = gZ;
+                    p.hostBumpVx *= 0.2;
+                  } else {
+                    p.hostBumpVx *= 0.2;
+                    p.hostBumpVz *= 0.2;
+                  }
+                }
+              }
+            } else {
+              p.x = round2(nextX);
+              p.z = round2(nextZ);
+            }
+          }
+
+          if (hasVert) {
+            p.hostBumpVy = Math.max(-30, (p.hostBumpVy || 0) - 28.0 * dt);
+            p.y = round2(p.y + p.hostBumpVy * dt);
+            if (p.y <= p.hostBumpBaseY) {
+              p.y = round2(p.hostBumpBaseY);
+              p.hostBumpVy = 0;
+            }
+            p.anim = p.y > p.hostBumpBaseY + 0.15 ? 'jump' : 'idle';
+          }
+        }
+
+        const d = Math.exp(-Math.max(2, p.hostBumpDecay || 7.2) * dt);
+        p.hostBumpVx *= d;
+        p.hostBumpVz *= d;
+        if (Math.hypot(p.hostBumpVx, p.hostBumpVz) <= 0.12) {
+          p.hostBumpVx = 0;
+          p.hostBumpVz = 0;
+        }
+      }
     }
 
     // --------------------------------------------------------------------------
@@ -1855,7 +2047,18 @@
 
           if (overSolid) {
             p.survivalAirSinceMs = 0;
-            if (p.survivalHostFallActive && p.y >= SURVIVAL_FLOOR_Y - 0.85) {
+            if (p.disconnected && (p.survivalHostVy > 0 || p.y > SURVIVAL_FLOOR_Y + 0.01)) {
+              p.survivalHostVy = Math.max(-48, (p.survivalHostVy || 0) - 28.0 * dt);
+              p.y = round2(p.y + p.survivalHostVy * dt);
+              if (p.y <= SURVIVAL_FLOOR_Y) {
+                p.y = SURVIVAL_FLOOR_Y;
+                p.survivalHostVy = 0;
+                p.survivalHostFallActive = false;
+                p.anim = 'idle';
+              } else {
+                p.anim = 'jump';
+              }
+            } else if (p.survivalHostFallActive && p.y >= SURVIVAL_FLOOR_Y - 0.85) {
               p.survivalHostFallActive = false;
               p.survivalHostVy = 0;
               p.y = SURVIVAL_FLOOR_Y;
@@ -2239,6 +2442,7 @@
         votedModeId: p.votedModeId,
         isReady: p.isReady,
         alive: p.alive,
+        disconnected: !!p.disconnected,
         survivalProgress: p.survivalJelliesEaten,
         paintCount: p.paintCount,
         assignedR: p.assignedR,
@@ -2330,6 +2534,10 @@
         phaseEndsAtMs: this.room.phaseEndsAtMs,
         matchStartedAtMs: this.room.matchStartedAtMs,
         matchEndsAtMs: this.room.matchEndsAtMs,
+        targetColor: this.room.targetColor,
+        targetScaleLevel: this.room.targetScaleLevel,
+        worldMatchId: this.room.worldMatchId,
+        worldSeed: this.room.worldSeed,
         selectedModeId: this.room.selectedModeId,
         selectedMode: findMode(this.room.selectedModeId),
         targetColor: this.room.targetColor,

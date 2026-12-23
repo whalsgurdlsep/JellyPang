@@ -137,6 +137,18 @@ export interface LocalBumpState {
   pendingHopVy: number;
 }
 
+export interface RejoinRestoreState {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  scaleLevel: number;
+  r: number;
+  g: number;
+  b: number;
+  score: number;
+}
+
 export interface MultiplayerSyncState {
   connected: boolean;
   isHost: boolean;
@@ -152,6 +164,8 @@ export interface MultiplayerSyncState {
   myAssignedColor: RgbColor | null;
   myEatenUntilMs: number;
   myShieldUntilMs: number;
+  pendingRejoinRestore: RejoinRestoreState | null;
+  onRejoinRestoreApplied: (() => void) | null;
   baseMoveSpeed: number;
   survival: SurvivalServerState | null;
   survivalLocal: SurvivalLocalState | null;

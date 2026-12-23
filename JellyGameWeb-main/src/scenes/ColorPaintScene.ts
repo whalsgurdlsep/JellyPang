@@ -1,5 +1,10 @@
 import type { IGameScene, SceneContext, SceneFrameInput, SceneFrameTiming, SceneId } from './types.ts';
-import { renderPlayWorld, stepPlayWorld, syncServerClock } from './WorldPlaySceneBase.ts';
+import {
+  applyPendingRejoinRestore,
+  renderPlayWorld,
+  stepPlayWorld,
+  syncServerClock,
+} from './WorldPlaySceneBase.ts';
 
 export class ColorPaintScene implements IGameScene {
   readonly id: SceneId = 'color_paint';
@@ -26,6 +31,7 @@ export class ColorPaintScene implements IGameScene {
       onRemoteJellyTouchRequest: null,
     });
     ctx.game.getSession().resetBearForMatch();
+    applyPendingRejoinRestore(ctx);
     this.applyLocks(ctx);
   }
 
@@ -35,6 +41,7 @@ export class ColorPaintScene implements IGameScene {
 
   update(ctx: SceneContext, input: SceneFrameInput): SceneFrameTiming {
     syncServerClock(ctx, false);
+    applyPendingRejoinRestore(ctx);
     this.applyLocks(ctx);
     const cpuGameMs = stepPlayWorld(ctx, input, {
       allowControl: true,

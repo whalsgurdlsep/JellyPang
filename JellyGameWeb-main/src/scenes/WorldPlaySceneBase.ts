@@ -25,6 +25,20 @@ const TARGET_COLOR_TO_ENUM: Readonly<Record<string, ColorType>> = {
   Yellow: ColorType.Yellow,
 };
 
+export function applyPendingRejoinRestore(ctx: SceneContext): void {
+  const r = ctx.mp.pendingRejoinRestore;
+  if (!r) return;
+  ctx.game.getSession().restoreBearForRejoin(r.scaleLevel, r.scale, r.r, r.g, r.b, r.score);
+  if (r.scale > 0) {
+    ctx.game.getPhysics().setPlayerScale(r.scale);
+  }
+  if (Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.z) > 0.01) {
+    ctx.game.placePlayer({ x: r.x, y: r.y, z: r.z });
+  }
+  ctx.mp.pendingRejoinRestore = null;
+  ctx.mp.onRejoinRestoreApplied?.();
+}
+
 export function syncWorldMatchAndJellies(ctx: SceneContext, applySharedGoal: boolean): void {
   const physics = ctx.game.getPhysics();
   if (!ctx.mp.connected) {
@@ -56,6 +70,8 @@ export function syncWorldMatchAndJellies(ctx: SceneContext, applySharedGoal: boo
       onRemoteJellyTouchRequest,
     });
   }
+
+  applyPendingRejoinRestore(ctx);
 
   if (applySharedGoal && ctx.mp.targetColor && typeof ctx.mp.targetScaleLevel === 'number') {
     const mapped = TARGET_COLOR_TO_ENUM[ctx.mp.targetColor];
