@@ -92,6 +92,7 @@ export interface RenderFrame {
   orthographic: boolean;
   previewLens: boolean;
   hideMinimap: boolean;
+  dropShadows?: Vec4[];
 }
 
 export interface SpriteQuad {
@@ -1737,6 +1738,13 @@ export class WebGLRenderer {
     prog.setBool('softShadows', this.settings.softShadows);
     prog.setFloat('shadowStrength', skipShadows ? 0 : this.settings.shadowStrength);
     prog.setFloat('shadowDistance', this.settings.shadowDistance);
+    const dropList = depthOnly ? undefined : frame.dropShadows;
+    const dropCount = dropList ? Math.min(16, dropList.length) : 0;
+    prog.setInt('dropShadowCount', dropCount);
+    for (let i = 0; i < dropCount; i++) {
+      const ds = dropList![i];
+      prog.setVec4(`dropShadows[${i}]`, ds.x, ds.y, ds.z, ds.w);
+    }
     prog.setInt('albedoMap', 0);
     prog.setInt('normalMap', 1);
     prog.setInt('metalMap', 2);

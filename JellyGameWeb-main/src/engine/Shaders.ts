@@ -107,6 +107,8 @@ uniform float shadowStrength, shadowDistance;
 uniform int shadowCount;
 uniform mat4 lightViewProjection[4];
 uniform vec4 shadowEnds, shadowSlopeBias;
+uniform int dropShadowCount;
+uniform vec4 dropShadows[16];
 uniform vec3 cameraPosition, cameraForward, lightDirection, lightColor, ambientSky, ambientGround, skyMultiplier;
 uniform bool orthographicCamera, hasAmbientProbe;
 uniform vec4 ambientProbe[7];
@@ -166,6 +168,37 @@ float shadow()
         shade = texture(shadowMap, uvz);
     }
     return mix(1.0, shade, shadowStrength * (1.0 - smoothstep(shadowDistance * 0.9, shadowDistance, eyeDistance)));
+}
+
+float playerDropShadow(vec3 n)
+{
+    if (dropShadowCount <= 0 || surfaceKind == 1 || surfaceKind == 2 || surfaceKind == 5) return 0.0;
+    float slopeMask = smoothstep(0.22, 0.62, n.y);
+    if (slopeMask <= 0.001) return 0.0;
+
+    float darken = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        if (i >= dropShadowCount) break;
+        vec4 c = dropShadows[i];
+        float dy = c.y - worldPosition.y;
+        float maxDrop = max(14.0, c.w * 8.0);
+        if (dy < -0.35 || dy > maxDrop) continue;
+
+        float h = max(0.0, dy);
+        float jumpT = clamp(h / max(3.6, c.w * 2.2), 0.0, 1.0);
+        float r = c.w * mix(1.0, 0.38, jumpT);
+        vec2 d = worldPosition.xz - c.xz;
+        float distSq = dot(d, d);
+        if (distSq >= r * r) continue;
+
+        float dist = sqrt(distSq);
+        float radial = 1.0 - smoothstep(r * 0.22, r, dist);
+        float heightFade = mix(1.0, 0.44, jumpT) * (1.0 - smoothstep(maxDrop * 0.65, maxDrop, h));
+        float underFade = smoothstep(-0.35, 0.05, dy);
+        float alpha = radial * heightFade * underFade * slopeMask * 0.58;
+        darken = max(darken, alpha);
+    }
+    return darken;
 }
 
 vec3 tangentToWorld(vec3 value, vec3 n)
@@ -262,6 +295,7 @@ void main()
         mix(specColor, vec3(grazing), fresnel) / (1.0 + rough2);
     float occlusion = hasOcclusion ? mix(1.0, texture(occlusionMap, uv).g, occlusionStrength) : 1.0;
     vec3 lit = (diffuse + specColor * specular) * lightColor * nl * shadow() + indirect * occlusion;
+    lit *= (1.0 - playerDropShadow(n));
     lit += graphEmission + emissionColor.rgb * (hasEmission ? texture(emissionMap, uv).rgb : vec3(1.0));
     if (surfaceKind == 6) {
         lit += fresnelColor.rgb * pow(1.0 - clamp(dot(n, viewDirection), 0.0, 1.0), max(0.001, fresnelPower));

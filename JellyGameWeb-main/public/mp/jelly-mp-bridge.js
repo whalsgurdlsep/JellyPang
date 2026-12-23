@@ -915,6 +915,9 @@
         precision highp float;
         in vec2 vWorldXZ;
         uniform float uTime;
+        uniform float uMilkY;
+        uniform int uDropShadowCount;
+        uniform vec4 uDropShadows[16];
         out vec4 fragColor;
         void main() {
           vec2 p = vWorldXZ * 0.14;
@@ -926,6 +929,23 @@
           vec3 highlight = vec3(1.0, 0.995, 0.985);
           vec3 col = mix(softMilk, cream, smoothstep(0.25, 0.78, ripple));
           col = mix(col, highlight, smoothstep(0.75, 0.98, ripple) * 0.55);
+          float darken = 0.0;
+          for (int i = 0; i < 16; ++i) {
+            if (i >= uDropShadowCount) break;
+            vec4 c = uDropShadows[i];
+            float dy = c.y - uMilkY;
+            if (dy < -0.5 || dy > 22.0) continue;
+            float h = max(0.0, dy);
+            float jumpT = clamp(h / 18.0, 0.0, 1.0);
+            float r = c.w * mix(1.0, 0.36, jumpT);
+            vec2 d = vWorldXZ - c.xz;
+            float distSq = dot(d, d);
+            if (distSq >= r * r) continue;
+            float radial = 1.0 - smoothstep(r * 0.2, r, sqrt(distSq));
+            float heightFade = mix(0.45, 0.16, jumpT) * (1.0 - smoothstep(15.0, 22.0, h));
+            darken = max(darken, radial * heightFade);
+          }
+          col *= (1.0 - darken);
           float edgeDist = length(vWorldXZ) / 95.0;
           float fade = 1.0 - smoothstep(0.65, 1.0, edgeDist);
           fragColor = vec4(col, 0.96 * fade);
@@ -942,6 +962,8 @@
           uMilkY: gl.getUniformLocation(mprog, 'uMilkY'),
           uHalfSize: gl.getUniformLocation(mprog, 'uHalfSize'),
           uTime: gl.getUniformLocation(mprog, 'uTime'),
+          uDropShadowCount: gl.getUniformLocation(mprog, 'uDropShadowCount'),
+          uDropShadows: gl.getUniformLocation(mprog, 'uDropShadows'),
         };
       }
 
@@ -1011,6 +1033,8 @@
         uniform float uFlashRed;
         uniform vec3 uLightDir;
         uniform vec3 uCamPos;
+        uniform int uDropShadowCount;
+        uniform vec4 uDropShadows[16];
         out vec4 fragColor;
         void main() {
           vec3 N = normalize(vNormal);
@@ -1022,6 +1046,28 @@
           vec3 lit = base * (ambient + NdotL * 0.62);
           vec3 redAlert = vec3(1.0, 0.14, 0.16);
           lit = mix(lit, redAlert, clamp(uFlashRed, 0.0, 0.88));
+          float slopeMask = smoothstep(0.22, 0.62, N.y);
+          if (uDropShadowCount > 0 && slopeMask > 0.001) {
+            float darken = 0.0;
+            for (int i = 0; i < 16; ++i) {
+              if (i >= uDropShadowCount) break;
+              vec4 c = uDropShadows[i];
+              float dy = c.y - vWorldPos.y;
+              float maxDrop = max(14.0, c.w * 8.0);
+              if (dy < -0.35 || dy > maxDrop) continue;
+              float h = max(0.0, dy);
+              float jumpT = clamp(h / max(3.6, c.w * 2.2), 0.0, 1.0);
+              float r = c.w * mix(1.0, 0.38, jumpT);
+              vec2 d = vWorldPos.xz - c.xz;
+              float distSq = dot(d, d);
+              if (distSq >= r * r) continue;
+              float radial = 1.0 - smoothstep(r * 0.22, r, sqrt(distSq));
+              float heightFade = mix(1.0, 0.44, jumpT) * (1.0 - smoothstep(maxDrop * 0.65, maxDrop, h));
+              float underFade = smoothstep(-0.35, 0.05, dy);
+              darken = max(darken, radial * heightFade * underFade * slopeMask * 0.58);
+            }
+            lit *= (1.0 - darken);
+          }
           fragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
         }
       `);
@@ -1039,6 +1085,8 @@
           uFlashRed: gl.getUniformLocation(bprog, 'uFlashRed'),
           uLightDir: gl.getUniformLocation(bprog, 'uLightDir'),
           uCamPos: gl.getUniformLocation(bprog, 'uCamPos'),
+          uDropShadowCount: gl.getUniformLocation(bprog, 'uDropShadowCount'),
+          uDropShadows: gl.getUniformLocation(bprog, 'uDropShadows'),
         };
       }
     }
@@ -1392,6 +1440,26 @@
       const tileSize = (survivalState && survivalState.tileSize) || 10.0;
       const floorY = (survivalState && survivalState.floorY) || 0;
 
+      // Collect player drop shadows (projected directly onto biscuit tiles & milk sea so they shrink on jump and conform to tile edges)
+      if (!this.dropShadowsBuf) this.dropShadowsBuf = new Float32Array(16 * 4);
+      let dropShadowCount = 0;
+      const pushDropShadow = (x, y, z, scale) => {
+        if (dropShadowCount >= 16) return;
+        const off = dropShadowCount * 4;
+        this.dropShadowsBuf[off] = x;
+        this.dropShadowsBuf[off + 1] = y;
+        this.dropShadowsBuf[off + 2] = z;
+        this.dropShadowsBuf[off + 3] = Math.max(0.85, (scale || 2.0) * 0.50);
+        dropShadowCount++;
+      };
+      if (localPlayer && localPlayer.alive) {
+        pushDropShadow(localPlayer.x, localPlayer.y, localPlayer.z, localPlayer.scale);
+      }
+      for (const av of avatars.values()) {
+        if (av.alive === false) continue;
+        pushDropShadow(av.cx, av.cy, av.cz, av.cscale);
+      }
+
       // 0.5) Creamy rippling milk sea below the biscuit arena
       if (this.milkProgram && this.shadowMesh) {
         gl.disable(gl.CULL_FACE);
@@ -1400,6 +1468,8 @@
         gl.uniform1f(this.milkProgram.uMilkY, floorY - 12.5);
         gl.uniform1f(this.milkProgram.uHalfSize, 95.0);
         gl.uniform1f(this.milkProgram.uTime, nowSec);
+        gl.uniform1i(this.milkProgram.uDropShadowCount, dropShadowCount);
+        if (dropShadowCount > 0) gl.uniform4fv(this.milkProgram.uDropShadows, this.dropShadowsBuf);
         gl.bindVertexArray(this.shadowMesh.vao);
         gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
       }
@@ -1411,6 +1481,8 @@
         gl.uniformMatrix4fv(this.biscuitProgram.uViewProj, false, vp);
         gl.uniform3f(this.biscuitProgram.uLightDir, this.lightDir[0], this.lightDir[1], this.lightDir[2]);
         gl.uniform3f(this.biscuitProgram.uCamPos, camPos[0], camPos[1], camPos[2]);
+        gl.uniform1i(this.biscuitProgram.uDropShadowCount, dropShadowCount);
+        if (dropShadowCount > 0) gl.uniform4fv(this.biscuitProgram.uDropShadows, this.dropShadowsBuf);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.biscuitTex);
         gl.uniform1i(this.biscuitProgram.uTex, 0);
@@ -1443,7 +1515,7 @@
         }
       }
 
-      // 2) Shadows on solid tiles
+      // 2) Shadows on solid tiles (jellies only; player shadows are projected directly onto biscuit/milk surfaces)
       if (this.shadowProgram && this.shadowMesh) {
         gl.disable(gl.CULL_FACE);
         gl.depthMask(false);
@@ -1456,17 +1528,6 @@
           if (j.falling) continue;
           gl.uniform3f(this.shadowProgram.uCenter, j.x, floorY + 0.05, j.z);
           gl.uniform1f(this.shadowProgram.uRadius, 1.0);
-          gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
-        }
-        if (localPlayer && localPlayer.alive && localPlayer.y >= floorY - 0.5) {
-          gl.uniform3f(this.shadowProgram.uCenter, localPlayer.x, floorY + 0.06, localPlayer.z);
-          gl.uniform1f(this.shadowProgram.uRadius, Math.max(0.8, localPlayer.scale * 0.65));
-          gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
-        }
-        for (const av of avatars.values()) {
-          if (av.alive === false || av.cy < floorY - 0.5) continue;
-          gl.uniform3f(this.shadowProgram.uCenter, av.cx, floorY + 0.06, av.cz);
-          gl.uniform1f(this.shadowProgram.uRadius, Math.max(0.8, av.cscale * 0.65));
           gl.drawArrays(gl.TRIANGLES, 0, this.shadowMesh.count);
         }
         gl.depthMask(true);

@@ -9,6 +9,7 @@ import {
   quatFromAxisAngle,
   type Mat4,
   type Vec3,
+  type Vec4,
 } from '../engine/Math3D.ts';
 import { ColorType, MoveMode, Outcome } from '../engine/Rules.ts';
 import { Command, Screen } from '../engine/UiFlow.ts';
@@ -468,6 +469,21 @@ export function renderPlayWorld(
   };
   items.push({ source: ctx.playerSource, mesh: activePlayerMesh, model: pModel, isPlayer: true });
 
+  const dropShadows: Vec4[] = [];
+  const isLocalEaten =
+    ctx.mp.connected &&
+    ctx.mp.selectedModeId === 'eat_battle' &&
+    ctx.mp.myEatenUntilMs > ctx.mp.serverNowMs;
+  if (!isLocalEaten && status.outcome !== Outcome.Failure) {
+    const footY = playerPos.y - 0.83 * status.modelScale;
+    dropShadows.push({
+      x: playerPos.x,
+      y: footY,
+      z: playerPos.z,
+      w: Math.max(0.85, status.modelScale * 0.56),
+    });
+  }
+
   if (ctx.mp.connected && ctx.mp.avatars.length > 0) {
     const clips = ctx.remotePlayerClips;
     const nowMs = ctx.mp.serverNowMs;
@@ -498,6 +514,14 @@ export function renderPlayWorld(
         fresnelOverride: shielded ? { x: 1.0, y: 0.85, z: 0.2 } : undefined,
         fresnelPowerOverride: shielded ? 1.6 : undefined,
       });
+      if (dropShadows.length < 16) {
+        dropShadows.push({
+          x: av.cx,
+          y: av.cy - 0.83 * s,
+          z: av.cz,
+          w: Math.max(0.85, s * 0.56),
+        });
+      }
     }
   }
 
@@ -520,6 +544,7 @@ export function renderPlayWorld(
       orthographic,
       previewLens,
       hideMinimap: !ctx.ui.showsMinimap(),
+      dropShadows,
     },
     width,
     height,
