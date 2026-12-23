@@ -20,6 +20,11 @@ export class ColorPaintScene implements IGameScene {
   }
 
   onEnter(ctx: SceneContext, _prevSceneId: SceneId | null): void {
+    ctx.game.getPhysics().setJellySyncConfig({
+      remoteSync: false,
+      onLocalJellyAbsorbed: null,
+      onRemoteJellyTouchRequest: null,
+    });
     ctx.game.getSession().resetBearForMatch();
     this.applyLocks(ctx);
   }

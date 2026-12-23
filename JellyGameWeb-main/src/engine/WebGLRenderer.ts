@@ -75,6 +75,9 @@ export interface RenderItem {
   mesh: MeshBuffer;
   model: Mat4;
   isPlayer: boolean;
+  colorOverride?: Vec3;
+  fresnelOverride?: Vec3;
+  fresnelPowerOverride?: number;
 }
 
 export interface RenderFrame {
@@ -281,6 +284,9 @@ interface RenderCall {
   cast: boolean;
   receive: boolean;
   player: boolean;
+  colorOverride?: Vec3;
+  fresnelOverride?: Vec3;
+  fresnelPowerOverride?: number;
 }
 
 interface PassDrawState {
@@ -1610,6 +1616,9 @@ export class WebGLRenderer {
           cast: data.castShadows,
           receive: data.receiveShadows,
           player: item.isPlayer,
+          colorOverride: item.colorOverride,
+          fresnelOverride: item.fresnelOverride,
+          fresnelPowerOverride: item.fresnelPowerOverride,
         });
       }
     }
@@ -1786,8 +1795,9 @@ export class WebGLRenderer {
     prog.setMat3('normalMatrix', mat3InverseTransposeInto(call.model, this.scratchNormalMat3));
     prog.setFloat('handedness', reversed ? -1 : 1);
 
-    const isDynamicPlayer = call.player && s.kind === 1;
-    const sameMaterial = Boolean(state && !depthOnly && !isDynamicPlayer && state.lastSurface === s);
+    const isDynamicBear = (call.player || call.colorOverride !== undefined) && s.kind === 1;
+    const hasFresnelOverride = call.fresnelOverride !== undefined;
+    const sameMaterial = Boolean(state && !depthOnly && !isDynamicBear && !hasFresnelOverride && state.lastSurface === s);
 
     if (!sameMaterial) {
       prog.setInt('surfaceKind', s.kind);
@@ -1801,12 +1811,13 @@ export class WebGLRenderer {
 
       let base = s.base;
       let second = s.second;
-      if (isDynamicPlayer) {
-        const lin = srgbToLinear3(frame.playerColor.x, frame.playerColor.y, frame.playerColor.z);
+      if (isDynamicBear) {
+        const col = call.colorOverride ?? frame.playerColor;
+        const lin = srgbToLinear3(col.x, col.y, col.z);
         base = { x: lin.x, y: lin.y, z: lin.z, w: 1 };
-        const mixR = mix(frame.playerColor.x, 1, this.playerLightness);
-        const mixG = mix(frame.playerColor.y, 1, this.playerLightness);
-        const mixB = mix(frame.playerColor.z, 1, this.playerLightness);
+        const mixR = mix(col.x, 1, this.playerLightness);
+        const mixG = mix(col.y, 1, this.playerLightness);
+        const mixB = mix(col.z, 1, this.playerLightness);
         const secLin = srgbToLinear3(mixR, mixG, mixB);
         second = { x: secLin.x, y: secLin.y, z: secLin.z, w: 1 };
       }
@@ -1815,7 +1826,11 @@ export class WebGLRenderer {
 
       if (!depthOnly) {
         prog.setVec4('secondColor', second.x, second.y, second.z, second.w);
-        const fres = isDynamicPlayer ? base : s.fresnel;
+        let fres = isDynamicBear ? base : s.fresnel;
+        if (call.fresnelOverride) {
+          const fLin = srgbToLinear3(call.fresnelOverride.x, call.fresnelOverride.y, call.fresnelOverride.z);
+          fres = { x: fLin.x, y: fLin.y, z: fLin.z, w: 1 };
+        }
         prog.setVec4('fresnelColor', fres.x, fres.y, fres.z, fres.w);
         prog.setVec4('reflectColor', s.reflect.x, s.reflect.y, s.reflect.z, s.reflect.w);
         prog.setVec4('emissionColor', s.lightEmission.x, s.lightEmission.y, s.lightEmission.z, s.lightEmission.w);
@@ -1826,7 +1841,7 @@ export class WebGLRenderer {
         prog.setFloat('smoothness', s.smoothness);
         prog.setFloat('normalStrength', s.normalStrength);
         prog.setFloat('specSmoothnessFromAlpha', s.smoothnessFromAlpha);
-        prog.setFloat('fresnelPower', s.fresnelPower);
+        prog.setFloat('fresnelPower', call.fresnelPowerOverride ?? s.fresnelPower);
         prog.setFloat('reflectIntensity', s.reflectIntensity);
         prog.setFloat('reflectionSmoothness', s.reflectionSmoothness);
         prog.setFloat('reflectionScale', s.reflectionScale);
@@ -1850,7 +1865,7 @@ export class WebGLRenderer {
       }
 
       if (state) {
-        state.lastSurface = isDynamicPlayer ? null : s;
+        state.lastSurface = isDynamicBear || hasFresnelOverride ? null : s;
       }
     }
 

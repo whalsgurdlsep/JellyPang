@@ -185,6 +185,15 @@ export class Game {
     this.placePlayer(worldVector(this.scene.spawn));
   }
 
+  resetMatchWorld(seed: number): void {
+    this.session.resetBearForMatch();
+    this.world.resetWorldEntitiesForMatch(seed);
+    this.clock.reset();
+    this.paused = false;
+    this.inputAxes = { x: 0, y: 0 };
+    this.placePlayer(worldVector(this.scene.spawn));
+  }
+
   private updateCamera(seconds: number): void {
     const pp = this.world.playerPosition();
     const dest = { x: pp.x + this.cameraOffset.x, y: pp.y + this.cameraOffset.y, z: pp.z + this.cameraOffset.z };

@@ -6,14 +6,64 @@ import {
   mat4Ortho,
   mat4Perspective,
   mat4Translate,
+  quatFromAxisAngle,
   type Mat4,
   type Vec3,
 } from '../engine/Math3D.ts';
-import { MoveMode, Outcome } from '../engine/Rules.ts';
+import { ColorType, MoveMode, Outcome } from '../engine/Rules.ts';
 import { Command, Screen } from '../engine/UiFlow.ts';
 import { convertRotation, makeTransform } from '../engine/UnitySpace.ts';
 import type { RenderItem } from '../engine/WebGLRenderer.ts';
 import type { RgbColor, SceneContext, SceneFrameInput } from './types.ts';
+
+const TARGET_COLOR_TO_ENUM: Readonly<Record<string, ColorType>> = {
+  Red: ColorType.Red,
+  Green: ColorType.Green,
+  Blue: ColorType.Blue,
+  Cyan: ColorType.Cyan,
+  Magenta: ColorType.Magenta,
+  Yellow: ColorType.Yellow,
+};
+
+export function syncWorldMatchAndJellies(ctx: SceneContext, applySharedGoal: boolean): void {
+  const physics = ctx.game.getPhysics();
+  if (!ctx.mp.connected) {
+    physics.setJellySyncConfig({
+      remoteSync: false,
+      onLocalJellyAbsorbed: null,
+      onRemoteJellyTouchRequest: null,
+    });
+    return;
+  }
+
+  const remoteSync = !ctx.mp.isHost;
+  const onLocalJellyAbsorbed = remoteSync ? null : ctx.mp.onHostWorldJellyConsumed;
+  const onRemoteJellyTouchRequest = remoteSync ? ctx.mp.onWorldJellyEatRequest : null;
+
+  if (ctx.mp.worldMatchId !== null && ctx.preparedWorldMatchId !== ctx.mp.worldMatchId) {
+    physics.setJellySyncConfig({
+      remoteSync,
+      onLocalJellyAbsorbed,
+      onRemoteJellyTouchRequest,
+    });
+    const seed = ctx.mp.worldSeed ?? ((ctx.mp.worldMatchId >>> 0) || 1);
+    ctx.game.resetMatchWorld(seed);
+    ctx.preparedWorldMatchId = ctx.mp.worldMatchId;
+  } else {
+    physics.setJellySyncConfig({
+      remoteSync,
+      onLocalJellyAbsorbed,
+      onRemoteJellyTouchRequest,
+    });
+  }
+
+  if (applySharedGoal && ctx.mp.targetColor && typeof ctx.mp.targetScaleLevel === 'number') {
+    const mapped = TARGET_COLOR_TO_ENUM[ctx.mp.targetColor];
+    if (mapped !== undefined) {
+      ctx.game.getSession().setGoal(mapped, ctx.mp.targetScaleLevel);
+    }
+  }
+}
 
 export function getModeDurationSec(modeId: string | null): number {
   if (modeId === 'color_paint') return 90;
@@ -222,7 +272,8 @@ export function renderPlayWorld(
       const jelly = jellies[i];
       if (jelly.isConsumed()) continue;
       const visual =
-        jelly.visualTemplate >= 0 ? ctx.spawnedDraws[jelly.visualTemplate] : ctx.jellyDraws[i];
+        jelly.visualTemplate >= 0 ? ctx.spawnedDraws[jelly.visualTemplate] : ctx.jellyDraws[jelly.id];
+      if (!visual) continue;
       const jTrans = makeTransform(jelly.position, jelly.rotation, { x: 1, y: 1, z: 1 });
       const negStart = mat4Translate({
         x: -visual.start.x,
@@ -280,6 +331,40 @@ export function renderPlayWorld(
     z: activeColor.b / 255,
   };
   items.push({ source: ctx.playerSource, mesh: activePlayerMesh, model: pModel, isPlayer: true });
+
+  if (ctx.mp.connected && ctx.mp.avatars.length > 0) {
+    const clips = ctx.remotePlayerClips;
+    const nowMs = ctx.mp.serverNowMs;
+    for (const av of ctx.mp.avatars) {
+      if (av.eatenUntilMs > nowMs) continue;
+      const frames =
+        av.anim === 'move' ? clips.walk : av.anim === 'jump' ? clips.jump : clips.idle;
+      const clipSec =
+        av.anim === 'move' ? clips.walkSeconds : av.anim === 'jump' ? clips.jumpSeconds : clips.idleSeconds;
+      let mesh = clips.rest;
+      if (frames.length > 0 && clipSec > 0) {
+        const phase = (((ctx.sceneTime + av.animOffset) % clipSec) + clipSec) % clipSec / clipSec;
+        mesh = frames[Math.min(frames.length - 1, Math.floor(phase * frames.length))];
+      }
+      const rot = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, av.cyaw);
+      const s = Math.max(0.5, av.cscale);
+      const model = mat4Mul(
+        makeTransform({ x: av.cx, y: av.cy, z: av.cz }, rot, { x: s, y: s, z: s }),
+        ctx.childModel
+      );
+      const shielded = av.shieldUntilMs > nowMs;
+      items.push({
+        source: ctx.playerSource,
+        mesh,
+        model,
+        isPlayer: false,
+        colorOverride: { x: av.cr / 255, y: av.cg / 255, z: av.cb / 255 },
+        fresnelOverride: shielded ? { x: 1.0, y: 0.85, z: 0.2 } : undefined,
+        fresnelPowerOverride: shielded ? 1.6 : undefined,
+      });
+    }
+  }
+
   const cpuClothMs = performance.now() - tCloth;
 
   const tSub = performance.now();

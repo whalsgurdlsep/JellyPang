@@ -94,10 +94,32 @@ export interface SurvivalLocalState {
   initialized: boolean;
 }
 
+export interface RemotePlayerClips {
+  rest: MeshBuffer;
+  idle: MeshBuffer[];
+  walk: MeshBuffer[];
+  jump: MeshBuffer[];
+  idleSeconds: number;
+  walkSeconds: number;
+  jumpSeconds: number;
+}
+
 export interface RemoteAvatarHint {
+  id: string;
   cx: number;
+  cy: number;
   cz: number;
+  cyaw: number;
+  cscale: number;
+  cr: number;
+  cg: number;
+  cb: number;
+  anim: string;
+  animOffset: number;
   alive: boolean;
+  cleared: boolean;
+  eatenUntilMs: number;
+  shieldUntilMs: number;
 }
 
 export interface SurvivalCameraOutput {
@@ -108,10 +130,15 @@ export interface SurvivalCameraOutput {
 
 export interface MultiplayerSyncState {
   connected: boolean;
+  isHost: boolean;
   phase: string;
   selectedModeId: string | null;
   matchEndsAtMs: number | null;
   serverNowMs: number;
+  worldMatchId: number | null;
+  worldSeed: number | null;
+  targetColor: string | null;
+  targetScaleLevel: number | null;
   myAssignedColor: RgbColor | null;
   myEatenUntilMs: number;
   baseMoveSpeed: number;
@@ -121,6 +148,8 @@ export interface MultiplayerSyncState {
   onSurvivalFall: (() => void) | null;
   onSurvivalEatJelly: ((jellyId: string) => void) | null;
   onMode2SpeedPct: ((pct: number) => void) | null;
+  onWorldJellyEatRequest: ((jellyId: number) => void) | null;
+  onHostWorldJellyConsumed: ((jellyId: number, type: number, pos: Vec3) => void) | null;
 }
 
 export interface SceneFrameInput {
@@ -155,6 +184,8 @@ export interface SceneContext {
   mobileControls: MobileControls;
   playerVisual: PlayerVisual;
   playerDynamicMesh: MeshBuffer;
+  remotePlayerClips: RemotePlayerClips;
+  preparedWorldMatchId: number | null;
   terrain: readonly TerrainDraw[];
   jellyDraws: readonly JellyDraw[];
   spawnedDraws: readonly JellyDraw[];

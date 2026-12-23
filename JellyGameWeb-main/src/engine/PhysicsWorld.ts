@@ -15,6 +15,7 @@ import {
   quatMul,
   quatNormalize,
   quatRotateVec3,
+  quatSlerp,
   vec3LenSq,
   vec3Normalize,
   type Mat4,
@@ -167,7 +168,17 @@ interface DynamicSphere {
   mass: number;
 }
 
+// [id, visualTemplate, colorType, x, y, z, yaw, walking(0|1)]
+export type WorldJellyTuple = [number, number, number, number, number, number, number, number];
+
+export interface JellySyncConfig {
+  remoteSync: boolean;
+  onLocalJellyAbsorbed?: ((jellyId: number, type: ColorType, pos: Vec3) => void) | null;
+  onRemoteJellyTouchRequest?: ((jellyId: number) => void) | null;
+}
+
 interface JellyEntry {
+  source: JellyJson;
   speed: number;
   duration: number;
   inScene: boolean;
@@ -177,6 +188,10 @@ interface JellyEntry {
   colliderRadius: number;
   colliderHalfH: number;
   stopGrace: number;
+  syncTargetPos: Vec3 | null;
+  syncTargetYaw: number;
+  syncWalking: boolean;
+  hasSyncTarget: boolean;
 }
 
 export interface Point2D {
@@ -560,7 +575,13 @@ export class PhysicsWorld {
 
   private readonly jellies: Jelly[] = [];
   private readonly jellyEntries: JellyEntry[] = [];
+  private readonly jellyIndexById = new Map<number, number>();
+  private nextJellyId = 0;
   private readonly pendingAbsorb: number[] = [];
+  private remoteJellySync = false;
+  private onLocalJellyAbsorbed: ((jellyId: number, type: ColorType, pos: Vec3) => void) | null = null;
+  private onRemoteJellyTouchRequest: ((jellyId: number) => void) | null = null;
+  private readonly remoteEatPending = new Map<number, number>();
 
   private navigation: Navigation | null = null;
   private templates: JellyJson[] = [];
@@ -572,6 +593,7 @@ export class PhysicsWorld {
   private readonly puddingRenderers = new Map<string, number>();
   private readonly rotorRenderers = new Map<string, number>();
 
+  private readonly sceneRef: PlayScenePhysicsJson;
   private readonly random: Mt19937;
   private readonly report?: EventSink;
 
@@ -581,6 +603,7 @@ export class PhysicsWorld {
     report: EventSink | undefined,
     seed: number
   ) {
+    this.sceneRef = scene;
     this.report = report;
     this.random = new Mt19937(seed);
     this.spawn = worldVector(scene.spawn);
@@ -838,8 +861,14 @@ export class PhysicsWorld {
     }
   }
 
-  private addJelly(source: JellyJson, placement?: Vec3, visualTemplate = -1): void {
+  private addJelly(source: JellyJson, placement?: Vec3, visualTemplate = -1, explicitId?: number): void {
+    const id = explicitId !== undefined ? explicitId : this.nextJellyId++;
+    if (id >= this.nextJellyId) {
+      this.nextJellyId = id + 1;
+    }
+
     const jelly = new Jelly();
+    jelly.id = id;
     jelly.type = source.type as ColorType;
     const authored = worldVector(source.position);
     jelly.position = placement ? { ...placement } : { ...authored };
@@ -859,7 +888,7 @@ export class PhysicsWorld {
     }
 
     let agent: Agent | null = null;
-    if (this.navigation && source.agent.kind !== '') {
+    if (!this.remoteJellySync && this.navigation && source.agent.kind !== '') {
       agent = new Agent(source.agent, convertRotation(readRotation(source.rotation)), this.random);
       const bound = agent.bind(this.navigation, jelly.position);
       if (this.report) {
@@ -867,8 +896,10 @@ export class PhysicsWorld {
       }
     }
 
+    this.jellyIndexById.set(id, this.jellies.length);
     this.jellies.push(jelly);
     this.jellyEntries.push({
+      source,
       speed: source.speed,
       duration: source.duration,
       inScene: true,
@@ -878,7 +909,188 @@ export class PhysicsWorld {
       colliderRadius,
       colliderHalfH,
       stopGrace: 0,
+      syncTargetPos: null,
+      syncTargetYaw: 0,
+      syncWalking: false,
+      hasSyncTarget: false,
     });
+  }
+
+  resetWorldEntitiesForMatch(seed: number): void {
+    this.random.seed(seed);
+    this.jellies.length = 0;
+    this.jellyEntries.length = 0;
+    this.jellyIndexById.clear();
+    this.pendingAbsorb.length = 0;
+    this.remoteEatPending.clear();
+    this.nextJellyId = 0;
+
+    if (this.sceneRef.wholeMap && this.sceneRef.map) {
+      const map = this.sceneRef.map;
+      for (let i = 0; i < this.milk.length && i < map.milk.length; i++) {
+        this.milk[i].contact = new MilkContact(map.milk[i].respawnSeconds);
+      }
+      for (let i = 0; i < this.chocolate.length && i < map.chocolate.length; i++) {
+        const item = map.chocolate[i];
+        this.chocolate[i].flow = new FluidFlow(
+          item.interval,
+          item.flow,
+          item.buoyancy,
+          item.waveSpeed,
+          item.waveForce,
+          this.random
+        );
+      }
+      for (let i = 0; i < this.machines.length && i < map.machines.length; i++) {
+        const item = map.machines[i];
+        this.machines[i].clock = new MachineClock(item.clipSeconds / item.pitch, item.cooldown);
+      }
+    }
+
+    for (const p of this.pudding) {
+      p.elapsed = -1;
+      p.touching = false;
+    }
+
+    for (const sp of this.dynamicSpheres) {
+      sp.position = { ...sp.initial };
+      sp.velocity = { x: 0, y: 0, z: 0 };
+      sp.rotation = { x: 0, y: 0, z: 0, w: 1 };
+    }
+
+    for (const j of this.sceneRef.jellies) {
+      this.addJelly(j);
+    }
+  }
+
+  setJellySyncConfig(cfg: JellySyncConfig): void {
+    const wasRemote = this.remoteJellySync;
+    this.onLocalJellyAbsorbed = cfg.onLocalJellyAbsorbed ?? null;
+    this.onRemoteJellyTouchRequest = cfg.onRemoteJellyTouchRequest ?? null;
+    this.remoteJellySync = cfg.remoteSync;
+
+    if (wasRemote && !cfg.remoteSync) {
+      this.remoteEatPending.clear();
+      for (let i = 0; i < this.jellies.length; i++) {
+        const jelly = this.jellies[i];
+        const entry = this.jellyEntries[i];
+        entry.hasSyncTarget = false;
+        entry.syncTargetPos = null;
+        if (entry.inScene && !jelly.isConsumed() && jelly.aiEnabled && !entry.agent && this.navigation && entry.source.agent.kind !== '') {
+          const agent = new Agent(entry.source.agent, convertRotation(readRotation(entry.source.rotation)), this.random);
+          agent.bind(this.navigation, jelly.position);
+          entry.agent = agent;
+        }
+      }
+    }
+  }
+
+  exportWorldJellies(): WorldJellyTuple[] {
+    const out: WorldJellyTuple[] = [];
+    for (let i = 0; i < this.jellies.length; i++) {
+      const jelly = this.jellies[i];
+      const entry = this.jellyEntries[i];
+      if (!entry.inScene || jelly.isConsumed()) continue;
+      const yaw = 2 * Math.atan2(jelly.rotation.y, jelly.rotation.w);
+      out.push([
+        jelly.id,
+        jelly.visualTemplate,
+        jelly.type,
+        Math.round(jelly.position.x * 100) / 100,
+        Math.round(jelly.position.y * 100) / 100,
+        Math.round(jelly.position.z * 100) / 100,
+        Math.round(yaw * 100) / 100,
+        jelly.walking ? 1 : 0,
+      ]);
+    }
+    return out;
+  }
+
+  tryConsumeJellyById(jellyId: number): { id: number; type: ColorType; x: number; y: number; z: number } | null {
+    const idx = this.jellyIndexById.get(jellyId);
+    if (idx === undefined) return null;
+    const jelly = this.jellies[idx];
+    const entry = this.jellyEntries[idx];
+    if (!entry.inScene || jelly.isConsumed()) return null;
+    jelly.consumed = true;
+    jelly.absorbing = false;
+    entry.inScene = false;
+    this.remoteEatPending.delete(jellyId);
+    return {
+      id: jelly.id,
+      type: jelly.type,
+      x: jelly.position.x,
+      y: jelly.position.y,
+      z: jelly.position.z,
+    };
+  }
+
+  applyWorldJelliesSnapshot(tuples: readonly WorldJellyTuple[]): void {
+    const seen = new Set<number>();
+    for (let i = 0; i < tuples.length; i++) {
+      const t = tuples[i];
+      const id = t[0];
+      const visualTemplate = t[1];
+      const colorType = t[2];
+      const x = t[3];
+      const y = t[4];
+      const z = t[5];
+      const yaw = t[6];
+      const walking = t[7] !== 0;
+
+      seen.add(id);
+      let idx = this.jellyIndexById.get(id);
+      if (idx === undefined) {
+        const src = visualTemplate >= 0 && this.templates[visualTemplate]
+          ? this.templates[visualTemplate]
+          : this.sceneRef.jellies[id];
+        if (!src) continue;
+        this.addJelly(src, { x, y, z }, visualTemplate, id);
+        idx = this.jellyIndexById.get(id);
+        if (idx === undefined) continue;
+        this.jellies[idx].type = colorType as ColorType;
+        this.jellies[idx].rotation = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, yaw);
+      }
+
+      const jelly = this.jellies[idx];
+      const entry = this.jellyEntries[idx];
+      entry.inScene = true;
+      jelly.consumed = false;
+      jelly.absorbing = false;
+      entry.syncTargetPos = { x, y, z };
+      entry.syncTargetYaw = yaw;
+      entry.syncWalking = walking;
+      entry.hasSyncTarget = true;
+
+      const dx = x - jelly.position.x;
+      const dy = y - jelly.position.y;
+      const dz = z - jelly.position.z;
+      if (dx * dx + dy * dy + dz * dz > 100) {
+        jelly.position = { x, y, z };
+        jelly.rotation = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, yaw);
+      }
+    }
+
+    for (let i = 0; i < this.jellies.length; i++) {
+      const jelly = this.jellies[i];
+      const entry = this.jellyEntries[i];
+      if (entry.inScene && !seen.has(jelly.id)) {
+        jelly.consumed = true;
+        jelly.absorbing = false;
+        entry.inScene = false;
+        this.remoteEatPending.delete(jelly.id);
+      }
+    }
+  }
+
+  applyRemoteJellyConsumed(jellyId: number): boolean {
+    this.remoteEatPending.delete(jellyId);
+    const idx = this.jellyIndexById.get(jellyId);
+    if (idx === undefined) return false;
+    this.jellies[idx].consumed = true;
+    this.jellies[idx].absorbing = false;
+    this.jellyEntries[idx].inScene = false;
+    return true;
   }
 
   playerPosition(): Vec3 {
@@ -1114,6 +1326,22 @@ export class PhysicsWorld {
   }
 
   private startPending(): void {
+    if (this.remoteJellySync) {
+      const now = performance.now();
+      for (const idx of this.pendingAbsorb) {
+        const jelly = this.jellies[idx];
+        const entry = this.jellyEntries[idx];
+        if (!entry.inScene || jelly.isConsumed()) continue;
+        const prev = this.remoteEatPending.get(jelly.id) ?? 0;
+        if (now - prev >= 350) {
+          this.remoteEatPending.set(jelly.id, now);
+          this.onRemoteJellyTouchRequest?.(jelly.id);
+        }
+      }
+      this.pendingAbsorb.length = 0;
+      return;
+    }
+
     for (const idx of this.pendingAbsorb) {
       const jelly = this.jellies[idx];
       if (!jelly.begin()) continue;
@@ -1222,6 +1450,38 @@ export class PhysicsWorld {
   }
 
   preparePhysics(seconds: number): void {
+    if (this.remoteJellySync) {
+      const alpha = 1 - Math.exp(-16 * seconds);
+      for (let i = 0; i < this.jellies.length; i++) {
+        const jelly = this.jellies[i];
+        const entry = this.jellyEntries[i];
+        if (!entry.inScene || jelly.isConsumed() || !entry.hasSyncTarget || !entry.syncTargetPos) continue;
+        jelly.position.x += (entry.syncTargetPos.x - jelly.position.x) * alpha;
+        jelly.position.y += (entry.syncTargetPos.y - jelly.position.y) * alpha;
+        jelly.position.z += (entry.syncTargetPos.z - jelly.position.z) * alpha;
+        const targetRot = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, entry.syncTargetYaw);
+        jelly.rotation = quatSlerp(jelly.rotation, targetRot, alpha);
+        if (entry.syncWalking) {
+          jelly.walkTime = jelly.walking ? jelly.walkTime + seconds : 0;
+          jelly.walking = true;
+        } else {
+          jelly.walking = false;
+        }
+      }
+
+      for (const sp of this.dynamicSpheres) {
+        for (const vol of this.chocolate) {
+          if (obbOverlapsSphere(vol.bounds, sp.position, sp.radius)) {
+            const acc = vol.flow.acceleration(sp.position.y, vol.surfaceY);
+            sp.velocity.x += acc.x * seconds;
+            sp.velocity.y += acc.y * seconds;
+            sp.velocity.z += acc.z * seconds;
+          }
+        }
+      }
+      return;
+    }
+
     const target = this.playerPosition();
     for (let i = 0; i < this.jellies.length; i++) {
       const jelly = this.jellies[i];
@@ -1402,37 +1662,39 @@ export class PhysicsWorld {
   }
 
   simulate(seconds: number): void {
-    for (let i = 0; i < this.jellies.length; i++) {
-      const jelly = this.jellies[i];
-      const entry = this.jellyEntries[i];
-      if (!entry.inScene) continue;
+    if (!this.remoteJellySync) {
+      for (let i = 0; i < this.jellies.length; i++) {
+        const jelly = this.jellies[i];
+        const entry = this.jellyEntries[i];
+        if (!entry.inScene) continue;
 
-      if (jelly.absorbing) {
-        jelly.position.x += jelly.velocity.x * seconds;
-        jelly.position.y += jelly.velocity.y * seconds;
-        jelly.position.z += jelly.velocity.z * seconds;
-      } else if (!jelly.aiEnabled) {
-        if (jelly.gravityEnabled) {
-          jelly.velocity.x += this.gravity.x * seconds;
-          jelly.velocity.y += this.gravity.y * seconds;
-          jelly.velocity.z += this.gravity.z * seconds;
+        if (jelly.absorbing) {
+          jelly.position.x += jelly.velocity.x * seconds;
+          jelly.position.y += jelly.velocity.y * seconds;
+          jelly.position.z += jelly.velocity.z * seconds;
+        } else if (!jelly.aiEnabled) {
+          if (jelly.gravityEnabled) {
+            jelly.velocity.x += this.gravity.x * seconds;
+            jelly.velocity.y += this.gravity.y * seconds;
+            jelly.velocity.z += this.gravity.z * seconds;
+          }
+          jelly.position.x += jelly.velocity.x * seconds;
+          jelly.position.y += jelly.velocity.y * seconds;
+          jelly.position.z += jelly.velocity.z * seconds;
+          const inFluid = entry.fluids.length > 0;
+          const damping = inFluid ? this.chocolate[entry.fluids[0]].viscosity : 0.05;
+          const friction = inFluid ? 0 : 0.6;
+          const footOffY = entry.colliderOffset.y - entry.colliderHalfH;
+          const spherePos: Vec3 = {
+            x: jelly.position.x + entry.colliderOffset.x,
+            y: jelly.position.y + footOffY,
+            z: jelly.position.z + entry.colliderOffset.z,
+          };
+          this.resolveSphereWorld(spherePos, jelly.velocity, Math.max(0.8, entry.colliderRadius), damping, friction);
+          jelly.position.x = spherePos.x - entry.colliderOffset.x;
+          jelly.position.y = spherePos.y - footOffY;
+          jelly.position.z = spherePos.z - entry.colliderOffset.z;
         }
-        jelly.position.x += jelly.velocity.x * seconds;
-        jelly.position.y += jelly.velocity.y * seconds;
-        jelly.position.z += jelly.velocity.z * seconds;
-        const inFluid = entry.fluids.length > 0;
-        const damping = inFluid ? this.chocolate[entry.fluids[0]].viscosity : 0.05;
-        const friction = inFluid ? 0 : 0.6;
-        const footOffY = entry.colliderOffset.y - entry.colliderHalfH;
-        const spherePos: Vec3 = {
-          x: jelly.position.x + entry.colliderOffset.x,
-          y: jelly.position.y + footOffY,
-          z: jelly.position.z + entry.colliderOffset.z,
-        };
-        this.resolveSphereWorld(spherePos, jelly.velocity, Math.max(0.8, entry.colliderRadius), damping, friction);
-        jelly.position.x = spherePos.x - entry.colliderOffset.x;
-        jelly.position.y = spherePos.y - footOffY;
-        jelly.position.z = spherePos.z - entry.colliderOffset.z;
       }
     }
 
@@ -1543,45 +1805,48 @@ export class PhysicsWorld {
       vol.touching = overlaps;
     }
 
-    for (let i = 0; i < this.jellies.length; i++) {
-      const jelly = this.jellies[i];
-      const entry = this.jellyEntries[i];
-      if (!entry.inScene) continue;
+    if (!this.remoteJellySync) {
+      for (let i = 0; i < this.jellies.length; i++) {
+        const jelly = this.jellies[i];
+        const entry = this.jellyEntries[i];
+        if (!entry.inScene) continue;
 
-      if (this.chocolate.length > 0) {
-        const contacts: number[] = [];
-        for (let c = 0; c < this.chocolate.length; c++) {
-          if (obbOverlapsSphere(this.chocolate[c].bounds, jelly.position, entry.colliderRadius)) {
-            contacts.push(c);
+        if (this.chocolate.length > 0) {
+          const contacts: number[] = [];
+          for (let c = 0; c < this.chocolate.length; c++) {
+            if (obbOverlapsSphere(this.chocolate[c].bounds, jelly.position, entry.colliderRadius)) {
+              contacts.push(c);
+            }
           }
+          if (contacts.length > 0 && entry.fluids.length === 0) {
+            jelly.aiEnabled = false;
+            jelly.walking = false;
+            jelly.gravityEnabled = false;
+            if (this.report) this.report('ChocolateEnter', i);
+          } else if (contacts.length === 0 && entry.fluids.length > 0) {
+            jelly.gravityEnabled = true;
+            if (this.report) this.report('ChocolateExit', i);
+          }
+          entry.fluids = contacts;
         }
-        if (contacts.length > 0 && entry.fluids.length === 0) {
-          jelly.aiEnabled = false;
-          jelly.walking = false;
-          jelly.gravityEnabled = false;
-          if (this.report) this.report('ChocolateEnter', i);
-        } else if (contacts.length === 0 && entry.fluids.length > 0) {
-          jelly.gravityEnabled = true;
-          if (this.report) this.report('ChocolateExit', i);
-        }
-        entry.fluids = contacts;
-      }
 
-      if (!jelly.absorbing) continue;
-      const jx = jelly.position.x + entry.colliderOffset.x;
-      const jy = jelly.position.y + entry.colliderOffset.y;
-      const jz = jelly.position.z + entry.colliderOffset.z;
-      const { pA, pB } = closestPointsSegmentSegment(
-        { x: this.controllerPos.x, y: this.controllerPos.y - halfCyl, z: this.controllerPos.z },
-        { x: this.controllerPos.x, y: this.controllerPos.y + halfCyl, z: this.controllerPos.z },
-        { x: jx, y: jy - entry.colliderHalfH, z: jz },
-        { x: jx, y: jy + entry.colliderHalfH, z: jz }
-      );
-      const odx = pA.x - pB.x, ody = pA.y - pB.y, odz = pA.z - pB.z;
-      const sumR = radius + entry.colliderRadius + 0.35;
-      if (odx * odx + ody * ody + odz * odz <= sumR * sumR && jelly.stay(1, seconds, entry.duration)) {
-        game.absorb(jelly.type, i);
-        entry.inScene = false;
+        if (!jelly.absorbing) continue;
+        const jx = jelly.position.x + entry.colliderOffset.x;
+        const jy = jelly.position.y + entry.colliderOffset.y;
+        const jz = jelly.position.z + entry.colliderOffset.z;
+        const { pA, pB } = closestPointsSegmentSegment(
+          { x: this.controllerPos.x, y: this.controllerPos.y - halfCyl, z: this.controllerPos.z },
+          { x: this.controllerPos.x, y: this.controllerPos.y + halfCyl, z: this.controllerPos.z },
+          { x: jx, y: jy - entry.colliderHalfH, z: jz },
+          { x: jx, y: jy + entry.colliderHalfH, z: jz }
+        );
+        const odx = pA.x - pB.x, ody = pA.y - pB.y, odz = pA.z - pB.z;
+        const sumR = radius + entry.colliderRadius + 0.35;
+        if (odx * odx + ody * ody + odz * odz <= sumR * sumR && jelly.stay(1, seconds, entry.duration)) {
+          game.absorb(jelly.type, jelly.id);
+          entry.inScene = false;
+          this.onLocalJellyAbsorbed?.(jelly.id, jelly.type, jelly.position);
+        }
       }
     }
   }
@@ -1590,6 +1855,7 @@ export class PhysicsWorld {
     for (let i = 0; i < this.machines.length; i++) {
       const m = this.machines[i];
       const count = m.clock.advance(seconds);
+      if (this.remoteJellySync) continue;
       for (let s = 0; s < count; s++) {
         const chance = this.random.unit();
         const type = m.choices[weightedIndex(m.weights, chance)];

@@ -396,6 +396,11 @@ export class Session {
     this.emit('ResetColorAndLevel');
   }
 
+  setGoal(color: ColorType, level: number): void {
+    this.status.targetType = color;
+    this.status.targetLevel = clamp(Math.round(level), 1, this.rules.scales.length);
+  }
+
   classify(color: IntColor3): ColorType {
     const ch = [color.r, color.g, color.b];
     for (let channel = 0; channel < 3; channel++) {
@@ -611,6 +616,7 @@ export class Session {
 }
 
 export class Jelly {
+  id = 0;
   type: ColorType = ColorType.None;
   position: Vec3 = { x: 0, y: 0, z: 0 };
   velocity: Vec3 = { x: 0, y: 0, z: 0 };

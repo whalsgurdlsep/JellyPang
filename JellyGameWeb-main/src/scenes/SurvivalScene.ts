@@ -24,6 +24,11 @@ export class SurvivalScene implements IGameScene {
   }
 
   onEnter(ctx: SceneContext, _prevSceneId: SceneId | null): void {
+    ctx.game.getPhysics().setJellySyncConfig({
+      remoteSync: false,
+      onLocalJellyAbsorbed: null,
+      onRemoteJellyTouchRequest: null,
+    });
     ctx.audio.setFootsteps(false, false);
     ctx.cameraState.valid = false;
     this.cameraOutput.valid = false;

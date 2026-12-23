@@ -61,6 +61,14 @@
     return !!(window.__jellyDebug && typeof window.__jellyDebug.syncMultiplayer === 'function');
   }
 
+  function hasNativeRemoteBearsApi() {
+    return !!(window.__jellyDebug && window.__jellyDebug.supportsNativeRemoteBears);
+  }
+
+  function hasPostRenderHookApi() {
+    return !!(window.__jellyDebug && typeof window.__jellyDebug.setPostRenderHook === 'function');
+  }
+
   function syncCameraFromDebug() {
     if (!hasDirectCameraApi()) return false;
     try {
@@ -306,6 +314,7 @@
           shadowPass: 1,
           surfaceKind: 0,
           inMainPass: false,
+          paintJelliesDrawn: false,
           lastModel: new Float32Array(16),
         };
         glState.set(gl, s);
@@ -378,7 +387,7 @@
           st.shadowPass = v ? 1 : 0;
         } else if (name === 'surfaceKind') {
           st.surfaceKind = v;
-          if (v === 1 && st.inMainPass && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
+          if (v === 1 && st.inMainPass && !hasDirectCameraApi() && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
             try {
               const pp = window.__jellyDebug.getPlayerPos();
               const m = st.lastModel;
@@ -424,6 +433,9 @@
         if (name === 'renderSize') {
           const isMain = st.shadowPass === 0 && !(x === 256 && y === 256) && x >= 320 && y >= 180;
           st.inMainPass = isMain;
+          if (isMain) {
+            st.paintJelliesDrawn = false;
+          }
           if (isMain && !hasDirectCameraApi()) {
             cameraCapture.vp.set(st.pendingVp);
             cameraCapture.view.set(st.pendingView);
@@ -464,7 +476,9 @@
         const res = origDrawElements.call(this, mode, count, type, offset);
         // Right after local player bear draws in the main pass, render Mode 4 white/painted jellies
         // directly in #gl-canvas so they share the REAL terrain & prop depth buffer!
-        if (st.surfaceKind === 1 && st.inMainPass && st.shadowPass === 0 && bridgeFlags.paintJellies) {
+        // Guard with paintJelliesDrawn so multiple native remote bears (surfaceKind === 1) never draw jellies repeatedly.
+        if (st.surfaceKind === 1 && st.inMainPass && st.shadowPass === 0 && bridgeFlags.paintJellies && !st.paintJelliesDrawn) {
+          st.paintJelliesDrawn = true;
           try {
             drawMode4JelliesInMainContext(this, st);
           } catch (_) { /* ignore */ }
@@ -1803,6 +1817,8 @@
 
       targetColor: null,
       targetScaleLevel: null,
+      worldMatchId: null,
+      worldSeed: null,
       rosterOpen: true,
       lobbyOpen: true,
       lastRosterRenderMs: 0,
@@ -1875,23 +1891,46 @@
       try {
         window.__jellyDebug.syncMultiplayer({
           connected: state.connected,
+          isHost: state.isHost,
           phase: state.phase,
           selectedModeId: state.selectedModeId,
           matchEndsAtMs: state.matchEndsAtMs,
           serverNowMs: serverNow(),
+          worldMatchId: state.worldMatchId,
+          worldSeed: state.worldSeed,
+          targetColor: state.targetColor,
+          targetScaleLevel: state.targetScaleLevel,
           myAssignedColor: state.myAssignedColor,
           myEatenUntilMs: state.myEatenUntilMs,
           baseMoveSpeed: state.baseMoveSpeed,
           survival: state.survival,
           survivalLocal: state.survivalLocal,
           avatars: Array.from(state.avatars.values()).map((av) => ({
+            id: av.id,
             cx: av.cx,
+            cy: av.cy,
             cz: av.cz,
+            cyaw: av.cyaw,
+            cscale: av.cscale,
+            cr: av.cr,
+            cg: av.cg,
+            cb: av.cb,
+            anim: av.anim || 'idle',
+            animOffset: av.animOffset || 0,
             alive: av.alive !== false,
+            cleared: !!av.cleared,
+            eatenUntilMs: av.eatenUntilMs || 0,
+            shieldUntilMs: av.shieldUntilMs || 0,
           })),
           onSurvivalFall: () => sendGameToHost({ type: 'survival_fall' }),
           onSurvivalEatJelly: (jellyId) => sendGameToHost({ type: 'survival_eat_jelly', jellyId }),
           onMode2SpeedPct: (pct) => { state.currentSpeedPct = pct; },
+          onWorldJellyEatRequest: (jellyId) => sendGameToHost({ type: 'world_jelly_eat', jellyId }),
+          onHostWorldJellyConsumed: (jellyId, type, pos) => {
+            if (state.isHost && hostEngine && hostEngine.active) {
+              hostEngine.notifyHostJellyConsumed(jellyId, type, pos);
+            }
+          },
         });
       } catch (_) { /* ignore */ }
     }
@@ -2762,6 +2801,7 @@
       'ready_vote',
       'vote_mode',
       'jelly_eat',
+      'world_jelly_eat',
       'cleared',
       'restart',
       'survival_fall',
@@ -2783,6 +2823,20 @@
           onLocalMessage: (payload) => handleGameMessage(payload),
           sendRoomMeta: (locked, meta) => {
             sendJson({ type: 'room_meta', locked: !!locked, meta });
+          },
+          exportWorldJellies: (expectedMatchId) => {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.exportWorldJellies === 'function') {
+              return dbg.exportWorldJellies(expectedMatchId);
+            }
+            return null;
+          },
+          consumeWorldJelly: (jellyId) => {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.tryConsumeWorldJelly === 'function') {
+              return dbg.tryConsumeWorldJelly(jellyId);
+            }
+            return null;
           },
         })
       : null;
@@ -2810,6 +2864,8 @@
         selectedModeId: state.selectedModeId,
         targetColor: state.targetColor,
         targetScaleLevel: state.targetScaleLevel,
+        worldMatchId: state.worldMatchId,
+        worldSeed: state.worldSeed,
         rouletteTickets: state.rouletteTickets,
         winningTicketIndex: state.winningTicketIndex,
         winnerName: state.winnerName,
@@ -2865,6 +2921,10 @@
       if (Array.isArray(msg.rouletteTickets)) state.rouletteTickets = msg.rouletteTickets;
       if (typeof msg.winningTicketIndex === 'number') state.winningTicketIndex = msg.winningTicketIndex;
       if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
+      if (msg.targetColor) state.targetColor = msg.targetColor;
+      if (typeof msg.targetScaleLevel === 'number') state.targetScaleLevel = msg.targetScaleLevel;
+      if (msg.worldMatchId !== undefined) state.worldMatchId = msg.worldMatchId;
+      if (msg.worldSeed !== undefined) state.worldSeed = msg.worldSeed;
       if (msg.survival !== undefined) state.survival = msg.survival;
       if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
 
@@ -2897,6 +2957,8 @@
         state.myAssignedColor = null;
         state.myPaintCount = 0;
         state.winnerName = null;
+        state.worldMatchId = null;
+        state.worldSeed = null;
         state.survivalKeys.clear();
         bridgeFlags.hideOriginalJellies = false;
         if (!hasSceneManagerApi()) {
@@ -3008,6 +3070,8 @@
       state.myAssignedColor = null;
       state.myPaintCount = 0;
       state.winnerName = null;
+      state.worldMatchId = null;
+      state.worldSeed = null;
       state.survivalKeys.clear();
       bridgeFlags.hideOriginalJellies = false;
       if (!hasSceneManagerApi()) {
@@ -3099,8 +3163,25 @@
             if (msg.matchStartedAtMs !== undefined) state.matchStartedAtMs = msg.matchStartedAtMs;
             if (msg.matchEndsAtMs !== undefined) state.matchEndsAtMs = msg.matchEndsAtMs;
             if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
+            if (msg.targetColor) state.targetColor = msg.targetColor;
+            if (typeof msg.targetScaleLevel === 'number') state.targetScaleLevel = msg.targetScaleLevel;
+            if (msg.worldMatchId !== undefined) state.worldMatchId = msg.worldMatchId;
+            if (msg.worldSeed !== undefined) state.worldSeed = msg.worldSeed;
             if (msg.survival !== undefined) state.survival = msg.survival;
             if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
+          }
+          if (
+            !state.isHost &&
+            state.phase === 'playing' &&
+            (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle') &&
+            Array.isArray(msg.worldJellies)
+          ) {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.applyWorldJellies === 'function') {
+              try {
+                dbg.applyWorldJellies(msg.worldJellies, state.worldMatchId, state.worldSeed);
+              } catch (_) { /* ignore */ }
+            }
           }
           if (Array.isArray(msg.players)) syncSnapshot(msg.players);
           break;
@@ -3161,6 +3242,20 @@
             state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now() });
           }
           break;
+
+        case 'world_jelly_consumed': {
+          const dbg = window.__jellyDebug;
+          if (dbg && typeof dbg.applyRemoteJellyConsumed === 'function') {
+            try {
+              const absorbType = msg.eaterId === state.myId ? msg.jellyType : -1;
+              dbg.applyRemoteJellyConsumed(msg.jellyId, absorbType);
+            } catch (_) { /* ignore */ }
+          }
+          if (msg.eaterId !== state.myId && typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+            state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now() });
+          }
+          break;
+        }
 
         case 'player_cleared':
           if (msg.content) {
@@ -3331,7 +3426,7 @@
             if (!inner || typeof inner.type !== 'string') break;
             if (state.isHost && hostEngine && hostEngine.active && CLIENT_TO_HOST_TYPES.has(inner.type)) {
               hostEngine.handleClientMessage(msg.senderId, msg.sender, inner);
-            } else {
+            } else if (!state.hostId || !msg.senderId || msg.senderId === state.hostId) {
               handleGameMessage(inner);
             }
             break;
@@ -3797,7 +3892,12 @@
           sendGameToHost({ type: 'restart' });
         }
 
-        if (state.prevScore >= 0 && status.score > state.prevScore && screen >= 8) {
+        if (
+          !hasSceneManagerApi() &&
+          state.prevScore >= 0 &&
+          status.score > state.prevScore &&
+          screen >= 8
+        ) {
           sendGameToHost({ type: 'jelly_eat', x: pos.x, y: pos.y, z: pos.z });
         }
         state.prevScore = status.score;
@@ -3960,16 +4060,42 @@
       ctx2d.restore();
     }
 
+    let postRenderHookRegistered = false;
+    function renderSynced2DOverlay() {
+      const dbg = window.__jellyDebug;
+      const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+      const sNow = serverNow();
+      syncCameraFromDebug();
+      const isSurvivalView = state.connected && screen === 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
+      const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
+      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0);
+      if (needHudOverlay) {
+        if (!hudOverlayVisible) {
+          hudOverlay.style.display = '';
+          hudOverlayVisible = true;
+        }
+        draw2DOverlay(performance.now(), true, sNow, isSurvivalView ? state.survivalVp : cameraCapture.vp, isSurvivalView);
+      } else if (hudOverlayVisible) {
+        if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
+        hudOverlay.style.display = 'none';
+        hudOverlayVisible = false;
+      }
+    }
+
     function tick(nowMs) {
       const dt = Math.min(0.1, Math.max(0.001, (nowMs - prevLoopMs) / 1000));
       prevLoopMs = nowMs;
 
+      if (!postRenderHookRegistered && hasPostRenderHookApi()) {
+        try {
+          window.__jellyDebug.setPostRenderHook(renderSynced2DOverlay);
+          postRenderHookRegistered = true;
+        } catch (_) { /* ignore */ }
+      }
+
       syncCameraFromDebug();
       handleScreenAndNetwork(nowMs);
       syncEngineMenuLock();
-      syncMultiplayerToEngine();
-      updateMatchOverlay();
-      updateMatchHudBar();
 
       const lerp = 1 - Math.exp(-18 * dt);
       for (const av of state.avatars.values()) {
@@ -3986,10 +4112,15 @@
         av.cb += (av.tb - av.cb) * lerp;
       }
 
+      syncMultiplayerToEngine();
+      updateMatchOverlay();
+      updateMatchHudBar();
+
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
       const sNow = serverNow();
       const useSceneMgr = hasSceneManagerApi();
+      const nativeRemoteBears = hasNativeRemoteBearsApi();
       const isSurvivalView = state.connected && screen === 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
       const isPaintView = state.connected && screen >= 8 && state.phase === 'playing' && state.selectedModeId === 'color_paint';
 
@@ -4031,7 +4162,7 @@
       }
 
       const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
-      const needGlOverlay = isSurvivalView || (showWorld && state.avatars.size > 0);
+      const needGlOverlay = isSurvivalView || (!nativeRemoteBears && showWorld && state.avatars.size > 0);
       const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0);
 
       if (needGlOverlay) {
@@ -4056,7 +4187,7 @@
           }
           bearRenderer.renderSurvivalArena(state.survival, state.survivalLocal, state.avatars, state.survivalVp, state.survivalCamPos, nowMs / 1000, sNow);
         } else {
-          // Mode 4 jellies are now depth-tested natively inside #gl-canvas; #mp-gl-overlay only renders remote player bears
+          // Fallback only for engines without native remote bear support
           bearRenderer.render(state.avatars, cameraCapture.vp, cameraCapture.pos, nowMs / 1000, sNow, null);
         }
       } else if (glOverlayVisible) {
@@ -4065,16 +4196,18 @@
         glOverlayVisible = false;
       }
 
-      if (needHudOverlay) {
-        if (!hudOverlayVisible) {
-          hudOverlay.style.display = '';
-          hudOverlayVisible = true;
+      if (!postRenderHookRegistered) {
+        if (needHudOverlay) {
+          if (!hudOverlayVisible) {
+            hudOverlay.style.display = '';
+            hudOverlayVisible = true;
+          }
+          draw2DOverlay(nowMs, true, sNow, isSurvivalView ? state.survivalVp : cameraCapture.vp, isSurvivalView);
+        } else if (hudOverlayVisible) {
+          if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
+          hudOverlay.style.display = 'none';
+          hudOverlayVisible = false;
         }
-        draw2DOverlay(nowMs, true, sNow, isSurvivalView ? state.survivalVp : cameraCapture.vp, isSurvivalView);
-      } else if (hudOverlayVisible) {
-        if (ctx2d) ctx2d.clearRect(0, 0, hudOverlay.width, hudOverlay.height);
-        hudOverlay.style.display = 'none';
-        hudOverlayVisible = false;
       }
 
       requestAnimationFrame(tick);

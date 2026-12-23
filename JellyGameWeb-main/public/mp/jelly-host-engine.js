@@ -340,6 +340,8 @@
       this.sendRelay = options.sendRelay;
       this.onLocalMessage = options.onLocalMessage;
       this.sendRoomMeta = options.sendRoomMeta;
+      this.exportWorldJellies = options.exportWorldJellies || null;
+      this.consumeWorldJelly = options.consumeWorldJelly || null;
 
       this.active = false;
       this.tickTimer = null;
@@ -375,6 +377,8 @@
         winningTicketIndex: null,
         targetColor: randomTargetColor(),
         targetScaleLevel: randomTargetScaleLevel(),
+        worldMatchId: null,
+        worldSeed: null,
         clearedCount: 0,
         winnerId: null,
         winnerName: null,
@@ -459,6 +463,8 @@
       this.room.selectedModeId = cs.selectedModeId || null;
       this.room.targetColor = cs.targetColor || this.room.targetColor;
       this.room.targetScaleLevel = cs.targetScaleLevel || this.room.targetScaleLevel;
+      this.room.worldMatchId = typeof cs.worldMatchId === 'number' ? cs.worldMatchId : null;
+      this.room.worldSeed = typeof cs.worldSeed === 'number' ? cs.worldSeed : null;
       this.room.rouletteTickets = Array.isArray(cs.rouletteTickets) ? cs.rouletteTickets.slice() : [];
       this.room.winningTicketIndex = typeof cs.winningTicketIndex === 'number' ? cs.winningTicketIndex : null;
       this.room.winnerName = cs.winnerName || null;
@@ -787,6 +793,10 @@
           this._handleJellyEat(senderId, payload, nowMs);
           break;
 
+        case 'world_jelly_eat':
+          this._handleWorldJellyEat(senderId, payload.jellyId, nowMs);
+          break;
+
         case 'cleared':
           this._handleCleared(p, payload, nowMs);
           break;
@@ -955,6 +965,43 @@
       }
     }
 
+    _handleWorldJellyEat(senderId, rawJellyId, nowMs) {
+      if (this.room.phase !== 'playing') return;
+      if (this.room.selectedModeId !== 'classic' && this.room.selectedModeId !== 'eat_battle') return;
+      const jellyId = Number(rawJellyId);
+      if (!Number.isInteger(jellyId) || jellyId < 0) return;
+      if (!this.consumeWorldJelly) return;
+      const res = this.consumeWorldJelly(jellyId);
+      if (!res) return;
+      this._emitToAll({
+        type: 'world_jelly_consumed',
+        room: this.roomId,
+        serverTimeMs: nowMs,
+        jellyId: res.id,
+        eaterId: senderId,
+        jellyType: res.type,
+        x: round2(res.x),
+        y: round2(res.y),
+        z: round2(res.z),
+      });
+    }
+
+    notifyHostJellyConsumed(jellyId, jellyType, pos) {
+      if (!this.active || this.room.phase !== 'playing') return;
+      if (this.room.selectedModeId !== 'classic' && this.room.selectedModeId !== 'eat_battle') return;
+      this._emitToOthers({
+        type: 'world_jelly_consumed',
+        room: this.roomId,
+        serverTimeMs: this._now(),
+        jellyId,
+        eaterId: this.myId,
+        jellyType,
+        x: round2(pos?.x || 0),
+        y: round2(pos?.y || 0),
+        z: round2(pos?.z || 0),
+      });
+    }
+
     _handleCleared(p, payload, nowMs) {
       if (this.room.phase !== 'playing' || p.cleared) return;
       this.room.clearedCount++;
@@ -1094,6 +1141,8 @@
       this.room.winningTicketIndex = null;
       this.room.targetColor = randomTargetColor();
       this.room.targetScaleLevel = randomTargetScaleLevel();
+      this.room.worldMatchId = null;
+      this.room.worldSeed = null;
       this.room.clearedCount = 0;
       this.room.winnerId = null;
       this.room.winnerName = null;
@@ -1189,6 +1238,14 @@
 
       this.room.matchEndsAtMs = nowMs + durationMs;
       this.room.phaseEndsAtMs = this.room.matchEndsAtMs;
+
+      if (this.room.selectedModeId === 'classic' || this.room.selectedModeId === 'eat_battle') {
+        this.room.worldMatchId = nowMs;
+        this.room.worldSeed = ((nowMs ^ 0x9e3779b9) >>> 0) || 1;
+      } else {
+        this.room.worldMatchId = null;
+        this.room.worldSeed = null;
+      }
 
       for (const p of this.players.values()) {
         p.cleared = false;
@@ -1893,6 +1950,10 @@
         matchEndsAtMs: this.room.matchEndsAtMs,
         selectedModeId: this.room.selectedModeId,
         selectedMode: findMode(this.room.selectedModeId),
+        targetColor: this.room.targetColor,
+        targetScaleLevel: this.room.targetScaleLevel,
+        worldMatchId: this.room.worldMatchId,
+        worldSeed: this.room.worldSeed,
         modes: GAME_MODES,
         votes: this._buildVoteCounts(),
         playerVotes,
@@ -1948,12 +2009,22 @@
         phaseEndsAtMs: this.room.phaseEndsAtMs,
         matchStartedAtMs: this.room.matchStartedAtMs,
         matchEndsAtMs: this.room.matchEndsAtMs,
+        targetColor: this.room.targetColor,
+        targetScaleLevel: this.room.targetScaleLevel,
+        worldMatchId: this.room.worldMatchId,
+        worldSeed: this.room.worldSeed,
         readyCount: this.room.readyPlayers.size,
         requiredMajority: requiredMajority(this.players.size),
         readyPlayerIds: Array.from(this.room.readyPlayers),
         winnerName: this.room.winnerName,
         survival: this._buildSurvivalDto(),
         colorPaint: this._buildColorPaintDto(),
+        worldJellies:
+          this.room.phase === 'playing' &&
+          (this.room.selectedModeId === 'classic' || this.room.selectedModeId === 'eat_battle') &&
+          this.exportWorldJellies
+            ? this.exportWorldJellies(this.room.worldMatchId)
+            : null,
         players: this._serializePlayers(),
       };
     }

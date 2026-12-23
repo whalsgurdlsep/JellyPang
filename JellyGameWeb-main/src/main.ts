@@ -2,7 +2,7 @@ import './style.css';
 import { AudioEngine } from './engine/AudioEngine.ts';
 import { ContentLoader } from './engine/ContentLoader.ts';
 import { Game, type PlaySceneGameJson } from './engine/Game.ts';
-import type { JellyJson, PlayMapJson } from './engine/PhysicsWorld.ts';
+import type { JellyJson, PlayMapJson, WorldJellyTuple } from './engine/PhysicsWorld.ts';
 import {
   mat4Invert,
   mat4Mul,
@@ -18,7 +18,7 @@ import {
   saveResolutionPreset,
   type ResolutionPreset,
 } from './engine/ResolutionSettings.ts';
-import { Outcome } from './engine/Rules.ts';
+import { Outcome, type ColorType } from './engine/Rules.ts';
 import { Command, Screen, UiFlow, type PresentationJson, type ScreenInput } from './engine/UiFlow.ts';
 import { convertMatrix, convertRotation, makeTransform, readRotation, worldVector } from './engine/UnitySpace.ts';
 import {
@@ -152,6 +152,23 @@ async function bootstrap(): Promise<void> {
     for (const f of p.motion.frames) gpuMeshFiles.add(f);
   }
   for (const f of scene.failure.frames) gpuMeshFiles.add(f);
+
+  const sampleClipPaths = (clip: MotionClipJson): string[] => {
+    const out: string[] = [];
+    if (!clip || clip.frames.length === 0) return out;
+    const step = Math.max(1, Math.floor(clip.frames.length / 16));
+    for (let i = 0; i < clip.frames.length; i += step) {
+      out.push(clip.frames[i]);
+    }
+    return out;
+  };
+  const remoteIdlePaths = sampleClipPaths(scene.visual.idle);
+  const remoteWalkPaths = sampleClipPaths(scene.visual.walk);
+  const remoteJumpPaths = sampleClipPaths(scene.visual.jump);
+  gpuMeshFiles.add(scene.player.meshFile);
+  for (const f of remoteIdlePaths) gpuMeshFiles.add(f);
+  for (const f of remoteWalkPaths) gpuMeshFiles.add(f);
+  for (const f of remoteJumpPaths) gpuMeshFiles.add(f);
 
   const preloadMeshFiles = new Set<string>(gpuMeshFiles);
   preloadMeshFiles.add(scene.player.meshFile);
@@ -338,6 +355,24 @@ async function bootstrap(): Promise<void> {
   const playerVisual = await PlayerVisual.create(content, scene.player.meshFile, scene.visual);
   const playerDynamicMesh = new MeshBuffer(renderer.gl, playerVisual.rest, true);
   renderer.registerExtraGeoBytes(playerDynamicMesh.byteSize);
+  const playerRestMesh = await renderer.getMesh(content, scene.player.meshFile);
+  const collectMeshes = (paths: string[]): MeshBuffer[] => {
+    const out: MeshBuffer[] = [];
+    for (const path of paths) {
+      const m = syncMeshCache.get(path);
+      if (m) out.push(m);
+    }
+    return out;
+  };
+  const remotePlayerClips = {
+    rest: playerRestMesh,
+    idle: collectMeshes(remoteIdlePaths),
+    walk: collectMeshes(remoteWalkPaths),
+    jump: collectMeshes(remoteJumpPaths),
+    idleSeconds: Math.max(0.2, scene.visual.idle.seconds || 1),
+    walkSeconds: Math.max(0.2, scene.visual.walk.seconds || 1),
+    jumpSeconds: Math.max(0.2, scene.visual.jump.seconds || 1),
+  };
   const spawnPos = worldVector(scene.spawn);
   const spawnRot = convertRotation(readRotation(scene.playerRotation));
   const playerBaseModel = convertMatrix(scene.player.localToWorld);
@@ -516,6 +551,8 @@ async function bootstrap(): Promise<void> {
     mobileControls,
     playerVisual,
     playerDynamicMesh,
+    remotePlayerClips,
+    preparedWorldMatchId: null,
     terrain,
     jellyDraws,
     spawnedDraws,
@@ -536,10 +573,15 @@ async function bootstrap(): Promise<void> {
     legacySuspendWorldRender: false,
     mp: {
       connected: false,
+      isHost: false,
       phase: 'waiting',
       selectedModeId: null,
       matchEndsAtMs: null,
       serverNowMs: Date.now(),
+      worldMatchId: null,
+      worldSeed: null,
+      targetColor: null,
+      targetScaleLevel: null,
       myAssignedColor: null,
       myEatenUntilMs: 0,
       baseMoveSpeed: 14,
@@ -549,6 +591,8 @@ async function bootstrap(): Promise<void> {
       onSurvivalFall: null,
       onSurvivalEatJelly: null,
       onMode2SpeedPct: null,
+      onWorldJellyEatRequest: null,
+      onHostWorldJellyConsumed: null,
     },
     getAnimatedMeshSync,
   };
@@ -562,6 +606,7 @@ async function bootstrap(): Promise<void> {
     s === Screen.GameMenu;
 
   const sceneManager = new SceneManager(sceneContext);
+  let postRenderHook: (() => void) | null = null;
 
   const frameLoop = (now: number) => {
     if (contextLost || renderer.gl.isContextLost()) {
@@ -649,6 +694,14 @@ async function bootstrap(): Promise<void> {
       previewLens,
     });
 
+    if (postRenderHook) {
+      try {
+        postRenderHook();
+      } catch {
+        // Ignore bridge post-render hook errors so main frame loop keeps running
+      }
+    }
+
     pressedKeys.clear();
     pointerJustPressed = false;
 
@@ -695,6 +748,41 @@ async function bootstrap(): Promise<void> {
     syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => sceneManager.syncMultiplayer(mp),
     getSurvivalCamera: () => sceneManager.getSurvivalCamera(),
     isMenuOpen: () => isMenuOverlayScreen(ui.getScreen()),
+    supportsNativeRemoteBears: true,
+    setPostRenderHook: (fn: (() => void) | null) => {
+      postRenderHook = typeof fn === 'function' ? fn : null;
+    },
+    exportWorldJellies: (expectedMatchId?: number | null) => {
+      if (expectedMatchId != null && sceneContext.preparedWorldMatchId !== expectedMatchId) {
+        return null;
+      }
+      return game.getPhysics().exportWorldJellies();
+    },
+    tryConsumeWorldJelly: (jellyId: number) => game.getPhysics().tryConsumeJellyById(jellyId),
+    applyWorldJellies: (
+      tuples: WorldJellyTuple[],
+      matchId?: number | null,
+      seed?: number | null
+    ) => {
+      if (matchId != null && sceneContext.preparedWorldMatchId !== matchId) {
+        sceneContext.mp.worldMatchId = matchId;
+        sceneContext.mp.worldSeed = seed ?? ((matchId >>> 0) || 1);
+        game.getPhysics().setJellySyncConfig({
+          remoteSync: true,
+          onLocalJellyAbsorbed: null,
+          onRemoteJellyTouchRequest: sceneContext.mp.onWorldJellyEatRequest,
+        });
+        game.resetMatchWorld(sceneContext.mp.worldSeed);
+        sceneContext.preparedWorldMatchId = matchId;
+      }
+      game.getPhysics().applyWorldJelliesSnapshot(tuples);
+    },
+    applyRemoteJellyConsumed: (jellyId: number, absorbColorType?: number) => {
+      game.getPhysics().applyRemoteJellyConsumed(jellyId);
+      if (typeof absorbColorType === 'number' && absorbColorType >= 0) {
+        game.getSession().absorb(absorbColorType as ColorType, jellyId);
+      }
+    },
   };
 
   requestAnimationFrame(frameLoop);

@@ -10,6 +10,7 @@ export default defineConfig({
     apply: 'serve',
   },
   server: {
+    host: true,
     proxy: {
       '/api': {
         target: serverTarget,

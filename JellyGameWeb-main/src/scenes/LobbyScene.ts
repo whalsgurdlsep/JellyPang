@@ -8,6 +8,12 @@ export class LobbyScene implements IGameScene {
   onEnter(ctx: SceneContext, _prevSceneId: SceneId | null): void {
     ctx.audio.setFootsteps(false, false);
     ctx.cameraState.valid = false;
+    ctx.preparedWorldMatchId = null;
+    ctx.game.getPhysics().setJellySyncConfig({
+      remoteSync: false,
+      onLocalJellyAbsorbed: null,
+      onRemoteJellyTouchRequest: null,
+    });
     ctx.ui.clearResultScreen();
     ctx.ui.setLobbyBackdrop(true);
     const st = ctx.game.getSession().getState();

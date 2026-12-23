@@ -1,5 +1,10 @@
 import type { IGameScene, SceneContext, SceneFrameInput, SceneFrameTiming, SceneId } from './types.ts';
-import { renderPlayWorld, stepPlayWorld, syncServerClock } from './WorldPlaySceneBase.ts';
+import {
+  renderPlayWorld,
+  stepPlayWorld,
+  syncServerClock,
+  syncWorldMatchAndJellies,
+} from './WorldPlaySceneBase.ts';
 
 export class EatBattleScene implements IGameScene {
   readonly id: SceneId = 'eat_battle';
@@ -9,11 +14,16 @@ export class EatBattleScene implements IGameScene {
 
   onEnter(ctx: SceneContext, _prevSceneId: SceneId | null): void {
     this.wasEaten = false;
-    ctx.game.getSession().resetBearForMatch();
+    syncWorldMatchAndJellies(ctx, false);
   }
 
   onExit(ctx: SceneContext, _nextSceneId: SceneId): void {
     this.wasEaten = false;
+    ctx.game.getPhysics().setJellySyncConfig({
+      remoteSync: false,
+      onLocalJellyAbsorbed: null,
+      onRemoteJellyTouchRequest: null,
+    });
     const st = ctx.game.getSession().getState();
     const lv = Math.max(1, st.level || 1);
     st.moveSpeed = ctx.mp.baseMoveSpeed * Math.pow(1.2, lv - 1);
@@ -22,6 +32,7 @@ export class EatBattleScene implements IGameScene {
 
   update(ctx: SceneContext, input: SceneFrameInput): SceneFrameTiming {
     syncServerClock(ctx, false);
+    syncWorldMatchAndJellies(ctx, false);
 
     const isEaten = ctx.mp.myEatenUntilMs > ctx.mp.serverNowMs;
     if (this.wasEaten && !isEaten) {
