@@ -388,13 +388,16 @@
         survival: null,
         colorPaint: null,
         bumpCooldowns: new Map(),
+        disconnectedByToken: new Map(),
+        survivalPendingEndAtMs: null,
       };
     }
 
-    _createPlayerRecord(id, name) {
+    _createPlayerRecord(id, name, sessionToken = null) {
       return {
         id,
         name: name || `젤리-${String(id).slice(0, 4)}`,
+        sessionToken: sessionToken || null,
         x: 0,
         y: 0,
         z: 0,
@@ -444,7 +447,7 @@
 
       for (const peer of peers || []) {
         if (peer.clientType === 'game') {
-          this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname));
+          this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname, peer.sessionToken));
         }
       }
 
@@ -485,8 +488,8 @@
 
       const activeGamePeers = (peers || []).filter((p) => p.clientType === 'game');
       for (const peer of activeGamePeers) {
-        const rec = this._createPlayerRecord(peer.id, peer.nickname);
         const cp = cachedById.get(peer.id);
+        const rec = this._createPlayerRecord(peer.id, peer.nickname, peer.sessionToken || cp?.sessionToken || null);
         if (cp) {
           rec.x = cp.x || 0;
           rec.y = cp.y || 0;
@@ -591,6 +594,13 @@
       // Evaluate departure rollback caused by the previous host leaving
       if (departedHostId) {
         const prevHostCache = cachedById.get(departedHostId);
+        if (this.room.phase === 'playing' && prevHostCache && prevHostCache.sessionToken) {
+          this.room.disconnectedByToken.set(prevHostCache.sessionToken, {
+            ...prevHostCache,
+            survivalJelliesEaten: prevHostCache.survivalProgress || 0,
+            disconnectedAtMs: nowMs,
+          });
+        }
         const wasReady = !!(prevHostCache && prevHostCache.isReady);
         const hadVoted = !!(prevHostCache && prevHostCache.votedModeId);
         this._evaluateDepartureRollback(departedHostId, prevHostCache?.name || '이전 방장', wasReady, hadVoted, nowMs);
@@ -724,9 +734,87 @@
     onPeerJoined(peer) {
       if (!this.active || !peer || peer.clientType !== 'game') return;
       const nowMs = this._now();
+      let rejoined = false;
 
-      if (!this.players.has(peer.id)) {
-        this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname));
+      if (
+        this.room.phase === 'playing' &&
+        peer.sessionToken &&
+        this.room.disconnectedByToken.has(peer.sessionToken)
+      ) {
+        const saved = this.room.disconnectedByToken.get(peer.sessionToken);
+        this.room.disconnectedByToken.delete(peer.sessionToken);
+        const rec = this._createPlayerRecord(peer.id, peer.nickname || saved.name, peer.sessionToken);
+        rec.x = typeof saved.x === 'number' ? saved.x : 0;
+        rec.y = typeof saved.y === 'number' ? saved.y : 0;
+        rec.z = typeof saved.z === 'number' ? saved.z : 0;
+        rec.yaw = typeof saved.yaw === 'number' ? saved.yaw : 0;
+        rec.scale = typeof saved.scale === 'number' ? saved.scale : 2.0;
+        rec.scaleLevel = typeof saved.scaleLevel === 'number' ? saved.scaleLevel : 1;
+        rec.r = typeof saved.r === 'number' ? saved.r : 255;
+        rec.g = typeof saved.g === 'number' ? saved.g : 255;
+        rec.b = typeof saved.b === 'number' ? saved.b : 255;
+        rec.score = saved.score || 0;
+        rec.cleared = !!saved.cleared;
+        rec.clearRank = saved.clearRank || 0;
+        rec.kills = saved.kills || 0;
+        rec.deaths = saved.deaths || 0;
+        rec.eatenUntilMs = saved.eatenUntilMs > nowMs ? saved.eatenUntilMs : 0;
+        rec.shieldUntilMs = this.room.selectedModeId === 'eat_battle'
+          ? Math.max(saved.shieldUntilMs || 0, nowMs + 2500)
+          : (saved.shieldUntilMs || 0);
+        rec.alive = saved.alive !== false;
+        rec.survivalJelliesEaten = saved.survivalJelliesEaten || saved.survivalProgress || 0;
+        rec.paintCount = saved.paintCount || 0;
+        rec.assignedR = typeof saved.assignedR === 'number' ? saved.assignedR : null;
+        rec.assignedG = typeof saved.assignedG === 'number' ? saved.assignedG : null;
+        rec.assignedB = typeof saved.assignedB === 'number' ? saved.assignedB : null;
+        rec.lastStateAtMs = nowMs;
+
+        // Mode 3: cancel reconnect-grace end timer and place on a safe tile if saved tile is gone
+        if (this.room.selectedModeId === 'survival') {
+          this.room.survivalPendingEndAtMs = null;
+          if (rec.alive && this.room.survival) {
+            const sv = this.room.survival;
+            const halfTile = SURVIVAL_TILE_SIZE * 0.5 + 0.55;
+            const onSafe = sv.tiles.some(
+              (t) => t.state !== 'gone' && Math.abs(rec.x - t.x) <= halfTile && Math.abs(rec.z - t.z) <= halfTile
+            );
+            if (!onSafe || rec.y < -2) {
+              const normalTiles = sv.tiles.filter((t) => t.state === 'normal');
+              const pool = normalTiles.length > 0 ? normalTiles : sv.tiles.filter((t) => t.state !== 'gone');
+              const pick = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : { x: 0, z: 0 };
+              rec.x = pick.x;
+              rec.y = SURVIVAL_FLOOR_Y + 2.0;
+              rec.z = pick.z;
+            }
+          }
+        }
+
+        // Mode 4: transfer painted jelly ownership from old clientId to rejoined clientId
+        if (this.room.selectedModeId === 'color_paint' && this.room.colorPaint && saved.id) {
+          let count = 0;
+          for (const j of this.room.colorPaint.jellies) {
+            if (j.ownerId === saved.id) {
+              j.ownerId = peer.id;
+            }
+            if (j.ownerId === peer.id) count++;
+          }
+          rec.paintCount = count;
+          rec.score = count * 100;
+        }
+
+        this.players.set(peer.id, rec);
+        rejoined = true;
+        this._emitToAll(
+          {
+            type: 'system',
+            serverTimeMs: nowMs,
+            content: `🔄 ${rec.name} 님이 경기에 재접속했습니다!`,
+          },
+          { includeChat: true }
+        );
+      } else if (!this.players.has(peer.id)) {
+        this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname, peer.sessionToken));
       }
 
       // If waiting countdown is running and new join breaks majority, cancel countdown
@@ -740,8 +828,11 @@
         }
       }
 
-      // Send full state sync to the newly joined peer
-      this._emitToOne(peer.id, this._buildWelcomePayload(peer.id));
+      // Send full state sync to the newly joined (or rejoined) peer
+      this._emitToOne(peer.id, this._buildWelcomePayload(peer.id, rejoined));
+      if (rejoined) {
+        this._emitToAll(this._buildSnapshotPayload(nowMs), { dropIfBusy: false });
+      }
     }
 
     onPeerLeft(peerId, peerName, clientType) {
@@ -751,6 +842,14 @@
       const wasReady = !!(leaving && (leaving.isReady || this.room.readyPlayers.has(peerId)));
       const hadVoted = !!(leaving && (leaving.votedModeId || this.room.votes.has(peerId)));
       const displayName = leaving?.name || peerName || '플레이어';
+
+      // Save match state by sessionToken so existing participant can rejoin mid-match
+      if (this.room.phase === 'playing' && leaving && leaving.sessionToken) {
+        this.room.disconnectedByToken.set(leaving.sessionToken, {
+          ...leaving,
+          disconnectedAtMs: nowMs,
+        });
+      }
 
       this.players.delete(peerId);
       this.room.readyPlayers.delete(peerId);
@@ -804,18 +903,31 @@
       } else if (this.room.phase === 'playing' && this.room.selectedModeId === 'survival') {
         const survivors = Array.from(this.players.values()).filter((p) => p.alive);
         if (survivors.length <= 1) {
-          const winner = survivors[0] || null;
-          this.room.phase = 'ended';
-          this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
-          this.room.winnerId = winner ? winner.id : null;
-          this.room.winnerName = winner ? winner.name : null;
-          this._emitToAll(
-            this._buildPhasePayload(
-              nowMs,
-              winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 모든 플레이어가 퇴장하여 라운드가 종료되었습니다!'
-            ),
-            { includeChat: true }
-          );
+          if (survivors.length === 1 && this.room.disconnectedByToken.size > 0) {
+            // Allow 10s reconnect grace window before declaring sole survivor winner
+            if (this.room.survivalPendingEndAtMs === null) {
+              this.room.survivalPendingEndAtMs = nowMs + 10000;
+              this._emitToAll({
+                type: 'system',
+                serverTimeMs: nowMs,
+                content: `⏳ ${departedName} 님 퇴장 — 10초 내 재접속하지 않으면 우승 처리됩니다.`,
+              });
+            }
+          } else {
+            const winner = survivors[0] || null;
+            this.room.phase = 'ended';
+            this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+            this.room.survivalPendingEndAtMs = null;
+            this.room.winnerId = winner ? winner.id : null;
+            this.room.winnerName = winner ? winner.name : null;
+            this._emitToAll(
+              this._buildPhasePayload(
+                nowMs,
+                winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 모든 플레이어가 퇴장하여 라운드가 종료되었습니다!'
+              ),
+              { includeChat: true }
+            );
+          }
         }
       }
     }
@@ -1197,6 +1309,31 @@
           for (const be of bumpEvts) this._emitToAll(be);
         }
 
+        // Check survival 10s reconnect-grace timeout
+        if (
+          this.room.phase === 'playing' &&
+          this.room.selectedModeId === 'survival' &&
+          this.room.survivalPendingEndAtMs !== null &&
+          nowMs >= this.room.survivalPendingEndAtMs
+        ) {
+          this.room.survivalPendingEndAtMs = null;
+          const alive = Array.from(this.players.values()).filter((p) => p.alive);
+          if (alive.length <= 1) {
+            const winner = alive[0] || null;
+            this.room.phase = 'ended';
+            this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+            this.room.winnerId = winner ? winner.id : null;
+            this.room.winnerName = winner ? winner.name : null;
+            this._emitToAll(
+              this._buildPhasePayload(
+                nowMs,
+                winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 라운드가 종료되었습니다!'
+              ),
+              { includeChat: true }
+            );
+          }
+        }
+
         // Check match time-up
         if (this.room.phase === 'playing' && this.room.matchEndsAtMs !== null && nowMs >= this.room.matchEndsAtMs) {
           this._finishMatchByTimeout(nowMs);
@@ -1232,7 +1369,9 @@
       this.room.winnerName = null;
       this.room.survival = null;
       this.room.colorPaint = null;
+      this.room.survivalPendingEndAtMs = null;
       if (this.room.bumpCooldowns) this.room.bumpCooldowns.clear();
+      if (this.room.disconnectedByToken) this.room.disconnectedByToken.clear();
 
       for (const p of this.players.values()) {
         p.isReady = false;
@@ -1316,7 +1455,9 @@
       this.room.winnerName = null;
       this.room.survival = null;
       this.room.colorPaint = null;
+      this.room.survivalPendingEndAtMs = null;
       if (this.room.bumpCooldowns) this.room.bumpCooldowns.clear();
+      if (this.room.disconnectedByToken) this.room.disconnectedByToken.clear();
 
       let durationMs = MATCH_DURATION_MS;
       if (this.room.selectedModeId === 'survival') durationMs = SURVIVAL_DURATION_MS;
@@ -2077,6 +2218,7 @@
       return this._getSortedPlayers().map((p) => ({
         id: p.id,
         name: p.name,
+        sessionToken: p.sessionToken || null,
         x: round2(p.x),
         y: round2(p.y),
         z: round2(p.z),
@@ -2226,17 +2368,24 @@
       };
     }
 
-    _buildWelcomePayload(targetPlayerId) {
+    _buildWelcomePayload(targetPlayerId, rejoined = false) {
       const nowMs = this._now();
       return {
         ...this._buildPhasePayload(nowMs, null),
         type: 'welcome',
         playerId: targetPlayerId,
+        rejoined: !!rejoined,
         room: this.roomId,
         serverLabel: this.roomLabel,
         targetColor: this.room.targetColor,
         targetScaleLevel: this.room.targetScaleLevel,
         players: this._serializePlayers(),
+        worldJellies:
+          this.room.phase === 'playing' &&
+          (this.room.selectedModeId === 'classic' || this.room.selectedModeId === 'eat_battle') &&
+          this.exportWorldJellies
+            ? this.exportWorldJellies(this.room.worldMatchId)
+            : null,
       };
     }
 

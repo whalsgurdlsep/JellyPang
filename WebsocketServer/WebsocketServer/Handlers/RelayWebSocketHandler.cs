@@ -152,7 +152,7 @@ public sealed class RelayWebSocketHandler
         switch (envelope.Type.Trim().ToLowerInvariant())
         {
             case "join":
-                await _relayService.HandleJoinAsync(client, envelope.Nickname, targetRoom, envelope.ClientType, cancellationToken);
+                await _relayService.HandleJoinAsync(client, envelope.Nickname, targetRoom, envelope.ClientType, envelope.SessionToken, cancellationToken);
                 break;
 
             case "change_room":

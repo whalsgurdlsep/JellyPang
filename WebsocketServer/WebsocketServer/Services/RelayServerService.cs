@@ -151,10 +151,12 @@ public sealed class RelayServerService
         string? nickname,
         string? requestedRoom,
         string? requestedClientType,
+        string? requestedSessionToken,
         CancellationToken ct)
     {
         var safeNick = SanitizeNickname(nickname, conn.Id);
         var targetRoomId = SanitizeRoomId(requestedRoom);
+        var safeToken = SanitizeSessionToken(requestedSessionToken);
         var nowMs = NowMs();
 
         List<(List<RelayClientConnection> Targets, byte[] Payload, bool DropIfBusy)> outbound = new();
@@ -171,11 +173,17 @@ public sealed class RelayServerService
                 peer.ClientType = NormalizeClientType(requestedClientType);
             }
 
+            if (!string.IsNullOrEmpty(safeToken))
+            {
+                peer.SessionToken = safeToken;
+            }
+
             var targetRoom = GetOrCreateRoomLocked(targetRoomId);
             var alreadyInSameRoom = peer.IsJoined && string.Equals(peer.Room, targetRoom.Id, StringComparison.OrdinalIgnoreCase);
+            var canRejoin = !string.IsNullOrEmpty(peer.SessionToken) && targetRoom.LockedMemberTokens.Contains(peer.SessionToken);
 
-            // 잠긴 방(진행 중 등)은 게임 클라이언트 신규 입장을 거부 (채팅 전용은 허용)
-            if (peer.ClientType == "game" && !alreadyInSameRoom && targetRoom.Locked)
+            // 잠긴 방(진행 중 등)은 기존 참가자 토큰이 있는 재접속만 허용, 외부 신규 게임 입장은 거부 (채팅 전용은 허용)
+            if (peer.ClientType == "game" && !alreadyInSameRoom && targetRoom.Locked && !canRejoin)
             {
                 var rejectBytes = Serialize(new RelayServerMessage
                 {
@@ -193,6 +201,8 @@ public sealed class RelayServerService
                 outbound.Add((new List<RelayClientConnection> { conn }, rejectBytes, false));
                 goto Dispatch;
             }
+
+            var isRejoin = peer.ClientType == "game" && !alreadyInSameRoom && targetRoom.Locked && canRejoin;
 
             if (peer.IsJoined && !alreadyInSameRoom)
             {
@@ -254,6 +264,7 @@ public sealed class RelayServerService
                     RoomLabel = targetRoom.Label,
                     HostId = targetRoom.HostId,
                     IsHost = isHost,
+                    Rejoined = isRejoin ? true : null,
                     Locked = targetRoom.Locked,
                     Meta = targetRoom.Meta,
                     Peers = roomPeers,
@@ -270,7 +281,7 @@ public sealed class RelayServerService
                 var others = GetRoomConnectionsLocked(targetRoom.Id, excludeId: peer.Id);
                 if (others.Count > 0)
                 {
-                    var peerInfo = new RelayPeerInfo(peer.Id, peer.Nickname, peer.ClientType, isHost, peer.JoinedOrder);
+                    var peerInfo = new RelayPeerInfo(peer.Id, peer.Nickname, peer.ClientType, isHost, peer.JoinedOrder, peer.SessionToken);
                     var peerJoinedBytes = Serialize(new RelayServerMessage
                     {
                         Type = "peer_joined",
@@ -280,13 +291,14 @@ public sealed class RelayServerService
                         ClientType = peer.ClientType,
                         Room = targetRoom.Id,
                         HostId = targetRoom.HostId,
+                        Rejoined = isRejoin ? true : null,
                         Peer = peerInfo,
                         Peers = roomPeers,
                         Users = roomUsers,
                         ServerTimeMs = nowMs,
                         Content = peer.ClientType == "chat"
                             ? $"💬 {peer.Nickname} 님이 채팅방에 입장했습니다."
-                            : $"🎮 {peer.Nickname} 님이 입장했습니다."
+                            : (isRejoin ? $"🔄 {peer.Nickname} 님이 재접속했습니다." : $"🎮 {peer.Nickname} 님이 입장했습니다.")
                     });
                     outbound.Add((others, peerJoinedBytes, false));
 
@@ -329,7 +341,8 @@ public sealed class RelayServerService
             }
 
             var targetRoom = GetOrCreateRoomLocked(targetRoomId);
-            if (peer.ClientType == "game" && targetRoom.Locked)
+            var canRejoin = !string.IsNullOrEmpty(peer.SessionToken) && targetRoom.LockedMemberTokens.Contains(peer.SessionToken);
+            if (peer.ClientType == "game" && targetRoom.Locked && !canRejoin)
             {
                 var rejectBytes = Serialize(new RelayServerMessage
                 {
@@ -342,6 +355,7 @@ public sealed class RelayServerService
                 outbound.Add((new List<RelayClientConnection> { conn }, rejectBytes, false));
                 goto Dispatch;
             }
+            var isRejoin = peer.ClientType == "game" && targetRoom.Locked && canRejoin;
 
             LeaveRoomLocked(peer, outbound, nowMs);
 
@@ -371,6 +385,7 @@ public sealed class RelayServerService
                 RoomLabel = targetRoom.Label,
                 HostId = targetRoom.HostId,
                 IsHost = isHost,
+                Rejoined = isRejoin ? true : null,
                 Locked = targetRoom.Locked,
                 Meta = targetRoom.Meta,
                 Peers = roomPeers,
@@ -384,7 +399,7 @@ public sealed class RelayServerService
             var others = GetRoomConnectionsLocked(targetRoom.Id, excludeId: peer.Id);
             if (others.Count > 0)
             {
-                var peerInfo = new RelayPeerInfo(peer.Id, peer.Nickname, peer.ClientType, isHost, peer.JoinedOrder);
+                var peerInfo = new RelayPeerInfo(peer.Id, peer.Nickname, peer.ClientType, isHost, peer.JoinedOrder, peer.SessionToken);
                 var peerJoinedBytes = Serialize(new RelayServerMessage
                 {
                     Type = "peer_joined",
@@ -394,13 +409,14 @@ public sealed class RelayServerService
                     ClientType = peer.ClientType,
                     Room = targetRoom.Id,
                     HostId = targetRoom.HostId,
+                    Rejoined = isRejoin ? true : null,
                     Peer = peerInfo,
                     Peers = roomPeers,
                     Users = roomUsers,
                     ServerTimeMs = nowMs,
                     Content = peer.ClientType == "chat"
                         ? $"💬 {peer.Nickname} 님이 채팅방에 입장했습니다."
-                        : $"🎮 {peer.Nickname} 님이 입장했습니다."
+                        : (isRejoin ? $"🔄 {peer.Nickname} 님이 재접속했습니다." : $"🎮 {peer.Nickname} 님이 입장했습니다.")
                 });
                 outbound.Add((others, peerJoinedBytes, false));
 
@@ -573,7 +589,26 @@ public sealed class RelayServerService
             var changed = false;
             if (envelope.Locked.HasValue && room.Locked != envelope.Locked.Value)
             {
+                var wasLocked = room.Locked;
                 room.Locked = envelope.Locked.Value;
+                if (!wasLocked && room.Locked)
+                {
+                    // 방이 잠길 때 현재 게임 참가자들의 sessionToken을 기억해 재접속 허용
+                    room.LockedMemberTokens.Clear();
+                    foreach (var p in _peers.Values)
+                    {
+                        if (p.IsJoined && p.ClientType == "game" &&
+                            string.Equals(p.Room, room.Id, StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrEmpty(p.SessionToken))
+                        {
+                            room.LockedMemberTokens.Add(p.SessionToken);
+                        }
+                    }
+                }
+                else if (wasLocked && !room.Locked)
+                {
+                    room.LockedMemberTokens.Clear();
+                }
                 changed = true;
             }
 
@@ -684,6 +719,7 @@ public sealed class RelayServerService
         {
             room.HostId = null;
             room.Locked = false;
+            room.LockedMemberTokens.Clear();
             room.Meta = null;
             newHostId = null;
         }
@@ -825,7 +861,8 @@ public sealed class RelayServerService
                 p.Nickname,
                 p.ClientType,
                 string.Equals(room.HostId, p.Id, StringComparison.Ordinal),
-                p.JoinedOrder))
+                p.JoinedOrder,
+                p.SessionToken))
             .ToList();
     }
 
@@ -934,6 +971,13 @@ public sealed class RelayServerService
         if (string.IsNullOrEmpty(cleaned)) return "server-1";
         return cleaned.Length > 24 ? cleaned[..24] : cleaned;
     }
+
+    private static string? SanitizeSessionToken(string? raw)
+    {
+        var cleaned = Regex.Replace((raw ?? string.Empty).Trim(), @"[^a-zA-Z0-9_-]+", string.Empty);
+        if (string.IsNullOrEmpty(cleaned)) return null;
+        return cleaned.Length > 64 ? cleaned[..64] : cleaned;
+    }
 }
 
 public sealed class RelayClientConnection
@@ -983,6 +1027,7 @@ internal sealed class RelayPeerState
     public string Nickname { get; set; } = string.Empty;
     public string Room { get; set; } = string.Empty;
     public string ClientType { get; set; } = "game";
+    public string? SessionToken { get; set; }
     public bool IsJoined { get; set; }
     public long JoinedOrder { get; set; }
 }
@@ -994,5 +1039,6 @@ internal sealed class RelayRoomState
     public bool IsDefault { get; init; }
     public string? HostId { get; set; }
     public bool Locked { get; set; }
+    public HashSet<string> LockedMemberTokens { get; } = new(StringComparer.Ordinal);
     public JsonElement? Meta { get; set; }
 }

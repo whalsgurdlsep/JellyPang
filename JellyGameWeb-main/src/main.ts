@@ -837,6 +837,34 @@ async function bootstrap(): Promise<void> {
     resetBearForMatch: () => {
       game.getSession().resetBearForMatch();
     },
+    restoreBearForRejoin: (p: {
+      scaleLevel?: number;
+      scale?: number;
+      r?: number;
+      g?: number;
+      b?: number;
+      score?: number;
+      x?: number;
+      y?: number;
+      z?: number;
+    }) => {
+      game.getSession().restoreBearForRejoin(
+        p.scaleLevel ?? 1,
+        p.scale ?? 2,
+        p.r ?? 255,
+        p.g ?? 255,
+        p.b ?? 255,
+        p.score ?? 0
+      );
+      if (typeof p.scale === 'number' && p.scale > 0) {
+        game.getPhysics().setPlayerScale(p.scale);
+      }
+      if (typeof p.x === 'number' && typeof p.y === 'number' && typeof p.z === 'number') {
+        if (Math.abs(p.x) + Math.abs(p.y) + Math.abs(p.z) > 0.01) {
+          game.placePlayer({ x: p.x, y: p.y, z: p.z });
+        }
+      }
+    },
     setSuspendWorldRender: (suspend: boolean) => {
       sceneContext.legacySuspendWorldRender = Boolean(suspend);
     },

@@ -401,6 +401,34 @@ export class Session {
     this.status.targetLevel = clamp(Math.round(level), 1, this.rules.scales.length);
   }
 
+  restoreBearForRejoin(level: number, scale: number, r: number, g: number, b: number, score: number): void {
+    const lv = clamp(Math.round(level || 1), 1, this.rules.scales.length);
+    const targetScale = scale > 0 ? scale : this.rules.scales[lv - 1];
+    this.status.outcome = Outcome.Playing;
+    this.status.failAnimationTime = 0;
+    this.status.level = lv;
+    this.status.modelScale = targetScale;
+    this.status.cameraSize =
+      lv <= 1 ? this.rules.initialCameraSize : this.rules.baseCameraSize + (lv - 1) * this.rules.cameraStep;
+    this.status.moveSpeed = this.rules.baseMoveSpeed * Math.pow(1.2, lv - 1);
+    this.status.jumpForce = this.rules.baseJumpForce + (lv - 1) * this.rules.jumpBonus;
+    const col: IntColor3 = {
+      r: clamp(Math.round(r), 0, 255),
+      g: clamp(Math.round(g), 0, 255),
+      b: clamp(Math.round(b), 0, 255),
+    };
+    this.status.systemColor = { ...col };
+    this.status.renderedColor = { ...col };
+    this.status.judgedColor = { ...col };
+    this.status.score = Math.max(0, Math.round(score || 0));
+    this.queuedScale.length = 0;
+    this.scaleDirection = 0;
+    this.queuedCamera.length = 0;
+    this.colorTween.reset();
+    this.modelTween.reset();
+    this.cameraTween.reset();
+  }
+
   classify(color: IntColor3): ColorType {
     const ch = [color.r, color.g, color.b];
     for (let channel = 0; channel < 3; channel++) {

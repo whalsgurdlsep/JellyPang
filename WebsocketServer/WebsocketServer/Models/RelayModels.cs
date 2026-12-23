@@ -39,6 +39,12 @@ public sealed class RelayClientEnvelope
     public string? ClientType { get; set; }
 
     /// <summary>
+    /// 재접속 식별용 세션 토큰 (브라우저 탭 단위)
+    /// </summary>
+    [JsonPropertyName("sessionToken")]
+    public string? SessionToken { get; set; }
+
+    /// <summary>
     /// relay 대상: "others" (기본) | "all" | "host" | 특정 clientId
     /// </summary>
     [JsonPropertyName("target")]
@@ -135,6 +141,10 @@ public sealed class RelayServerMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? IsHost { get; set; }
 
+    [JsonPropertyName("rejoined")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Rejoined { get; set; }
+
     [JsonPropertyName("locked")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Locked { get; set; }
@@ -190,7 +200,8 @@ public sealed record RelayPeerInfo(
     [property: JsonPropertyName("nickname")] string Nickname,
     [property: JsonPropertyName("clientType")] string ClientType,
     [property: JsonPropertyName("isHost")] bool IsHost,
-    [property: JsonPropertyName("joinedOrder")] long JoinedOrder);
+    [property: JsonPropertyName("joinedOrder")] long JoinedOrder,
+    [property: JsonPropertyName("sessionToken")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionToken = null);
 
 /// <summary>
 /// chat.html 호환용 사용자 표시 정보

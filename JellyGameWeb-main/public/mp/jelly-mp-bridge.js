@@ -1736,12 +1736,39 @@
       });
     });
 
+    function getOrCreateSessionToken() {
+      try {
+        let t = sessionStorage.getItem('jelly_mp_session_token');
+        if (t && t.length >= 8) return t;
+        t = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+          ? crypto.randomUUID().replace(/-/g, '')
+          : `tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+        sessionStorage.setItem('jelly_mp_session_token', t);
+        return t;
+      } catch (_) {
+        return `tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+      }
+    }
+
+    function getStoredRejoinRoom() {
+      try { return sessionStorage.getItem('jelly_mp_rejoin_room') || null; } catch (_) { return null; }
+    }
+
+    function setStoredRejoinRoom(roomId) {
+      try {
+        if (roomId) sessionStorage.setItem('jelly_mp_rejoin_room', roomId);
+        else sessionStorage.removeItem('jelly_mp_rejoin_room');
+      } catch (_) { /* ignore */ }
+    }
+
     const state = {
       ws: null,
       connected: false,
       inStageFlow: false,
       joinBlockedByLock: false,
       myId: null,
+      sessionToken: getOrCreateSessionToken(),
+      rejoinableRoom: getStoredRejoinRoom(),
       hostId: null,
       isHost: false,
       roomPeers: [],
@@ -2128,7 +2155,8 @@
       for (const srv of list) {
         const isSelected = srv.id.toLowerCase() === state.selectedServer.toLowerCase();
         const isActive = state.connected && state.activeServer && srv.id.toLowerCase() === state.activeServer.toLowerCase();
-        const isLocked = srv.joinable === false && !isActive;
+        const canRejoinThis = srv.joinable === false && !isActive && !!state.rejoinableRoom && srv.id.toLowerCase() === state.rejoinableRoom.toLowerCase();
+        const isLocked = srv.joinable === false && !isActive && !canRejoinThis;
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -2140,11 +2168,11 @@
 
         const name = document.createElement('div');
         name.className = 'mp-server-name';
-        name.textContent = isActive ? `● ${srv.label}` : (isLocked ? `🔒 ${srv.label}` : srv.label);
+        name.textContent = isActive ? `● ${srv.label}` : (canRejoinThis ? `🔄 ${srv.label}` : (isLocked ? `🔒 ${srv.label}` : srv.label));
 
         const sub = document.createElement('div');
         sub.className = 'mp-server-id';
-        sub.textContent = `#${srv.id}` + (isActive ? ' · 현재 방' : isSelected ? ' · 선택됨' : '');
+        sub.textContent = `#${srv.id}` + (isActive ? ' · 현재 방' : canRejoinThis ? ' · 재접속 가능' : isSelected ? ' · 선택됨' : '');
 
         info.appendChild(name);
         info.appendChild(sub);
@@ -2158,7 +2186,9 @@
 
         const tag = document.createElement('span');
         tag.className = 'mp-phase-tag' + (isLocked ? ' locked' : '');
-        tag.textContent = isLocked ? `🔒 ${phaseKorean(srv.phase, srv.selectedModeName)}` : '입장 가능';
+        tag.textContent = canRejoinThis
+          ? `🔄 재접속 (${phaseKorean(srv.phase, srv.selectedModeName)})`
+          : (isLocked ? `🔒 ${phaseKorean(srv.phase, srv.selectedModeName)}` : '입장 가능');
 
         right.appendChild(counts);
         right.appendChild(tag);
@@ -2994,6 +3024,14 @@
         bridgeFlags.forcePlayerColor = null;
         bridgeFlags.paintJellies = null;
       }
+      // Remember active match room in sessionStorage so refresh/leave can rejoin
+      if (state.phase === 'playing' && state.activeServer) {
+        state.rejoinableRoom = state.activeServer;
+        setStoredRejoinRoom(state.activeServer);
+      } else if (state.phase === 'waiting' || state.phase === 'ended') {
+        state.rejoinableRoom = null;
+        setStoredRejoinRoom(null);
+      }
       syncMultiplayerToEngine();
     }
 
@@ -3121,7 +3159,29 @@
           state.targetScaleLevel = msg.targetScaleLevel || null;
 
           applyPhaseData(msg);
+          if (
+            !state.isHost &&
+            state.phase === 'playing' &&
+            (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle') &&
+            Array.isArray(msg.worldJellies)
+          ) {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.applyWorldJellies === 'function') {
+              try { dbg.applyWorldJellies(msg.worldJellies, state.worldMatchId, state.worldSeed); } catch (_) { /* ignore */ }
+            }
+          }
           if (Array.isArray(msg.players)) syncSnapshot(msg.players);
+
+          // Restore local bear state on mid-match rejoin (Classic / EatBattle)
+          if (msg.rejoined && state.phase === 'playing' && Array.isArray(msg.players)) {
+            const me = msg.players.find((pl) => pl.id === state.myId);
+            if (me && (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle')) {
+              const dbg = window.__jellyDebug;
+              if (dbg && typeof dbg.restoreBearForRejoin === 'function') {
+                try { dbg.restoreBearForRejoin(me); } catch (_) { /* ignore */ }
+              }
+            }
+          }
 
           updateUiChrome();
           renderPlayersList(true);
@@ -3129,7 +3189,9 @@
           if (!alreadySyncedThisRoom) {
             state.lastWelcomedRoom = state.activeServer;
             const roleSuffix = state.isHost ? ' (👑 방장)' : '';
-            const notice = `🎪 ${state.activeServerLabel}(#${state.activeServer})에 입장했습니다!${roleSuffix}`;
+            const notice = msg.rejoined
+              ? `🔄 ${state.activeServerLabel}(#${state.activeServer}) 경기에 재접속했습니다! (상태 복구됨)${roleSuffix}`
+              : `🎪 ${state.activeServerLabel}(#${state.activeServer})에 입장했습니다!${roleSuffix}`;
             appendChat('', notice, true);
             showToast(notice);
           }
@@ -3370,7 +3432,13 @@
         state.connected = true;
         state.reconnectAttempts = 0;
         state.lobbyOpen = false;
-        sendJson({ type: 'join', nickname: state.nickname, room: state.selectedServer, clientType: 'game' });
+        sendJson({
+          type: 'join',
+          nickname: state.nickname,
+          room: state.selectedServer,
+          clientType: 'game',
+          sessionToken: state.sessionToken,
+        });
         state.pingTimer = setInterval(() => {
           state.lastPingSentAt = performance.now();
           sendJson({ type: 'ping', clientTimeMs: Date.now() });
@@ -3386,6 +3454,10 @@
         switch (msg.type) {
           case 'join_rejected': {
             state.joinBlockedByLock = true;
+            if (state.rejoinableRoom && msg.room && state.rejoinableRoom.toLowerCase() === msg.room.toLowerCase()) {
+              state.rejoinableRoom = null;
+              setStoredRejoinRoom(null);
+            }
             if (Array.isArray(msg.servers || msg.rooms)) state.servers = normalizeServerList(msg.servers || msg.rooms);
             cleanupSocket();
             clearStageEntities();
