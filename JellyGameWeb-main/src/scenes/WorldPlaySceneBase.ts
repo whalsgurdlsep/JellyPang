@@ -531,7 +531,7 @@ export function renderPlayWorld(
     ctx.game.getSession().classify(status.systemColor) === status.targetType &&
     status.level === status.targetLevel;
   const sprites = ctx.ui.draw(status, goalReached, viewProjection, playerPos, canvasScale);
-  ctx.renderer.drawSprites(sprites, canvasScale, width, height);
+  ctx.renderer.drawSprites(sprites, canvasScale, width, height, false);
   ctx.renderer.endGpuTimer();
   const cpuSubmitMs = performance.now() - tSub;
 

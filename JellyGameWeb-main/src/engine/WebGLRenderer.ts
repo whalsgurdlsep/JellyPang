@@ -1337,10 +1337,14 @@ export class WebGLRenderer {
       if (gl.isContextLost()) return null;
       const tex = gl.createTexture();
       if (!tex) return null;
+      const normalizedFile = file.replace(/^\/+/, '');
+      const texSource: TexImageSource = MODAL_BACKDROP_STRIP_FILES.has(normalizedFile)
+        ? stripBakedModalBackdrop(img)
+        : img;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, texSource);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -2435,10 +2439,17 @@ export class WebGLRenderer {
     };
   }
 
-  drawSprites(sprites: SpriteQuad[], canvasScale: Vec2, width: number, height: number): void {
+  drawSprites(
+    sprites: SpriteQuad[],
+    canvasScale: Vec2,
+    width: number,
+    height: number,
+    clipToFit = true
+  ): void {
     const gl = this.gl;
     if (gl.isContextLost()) return;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.BLEND);
@@ -2446,14 +2457,18 @@ export class WebGLRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.invalidateTexCache();
 
-    const fit = canvasViewportFit(width, height);
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(
-      Math.max(0, Math.floor(fit.origin.x)),
-      Math.max(0, Math.floor(fit.origin.y)),
-      Math.max(1, Math.ceil(fit.size.x)),
-      Math.max(1, Math.ceil(fit.size.y))
-    );
+    if (clipToFit) {
+      const fit = canvasViewportFit(width, height);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(
+        Math.max(0, Math.floor(fit.origin.x)),
+        Math.max(0, Math.floor(fit.origin.y)),
+        Math.max(1, Math.ceil(fit.size.x)),
+        Math.max(1, Math.ceil(fit.size.y))
+      );
+    } else {
+      gl.disable(gl.SCISSOR_TEST);
+    }
 
     const scaleMat = mat4Scale({ x: canvasScale.x, y: canvasScale.y, z: 1 });
     const transMat = mat4Translate({ x: -1, y: -1, z: 0 });
@@ -2570,6 +2585,179 @@ export class WebGLRenderer {
   } {
     return { ...this.uploadStats };
   }
+}
+
+const MODAL_BACKDROP_STRIP_FILES = new Set([
+  'ui/settings.webp',
+  'ui/help.webp',
+  'ui/title-help.webp',
+  'ui/game-menu.webp',
+]);
+
+function stripBakedModalBackdrop(img: HTMLImageElement): HTMLImageElement | ImageData {
+  const w = img.naturalWidth || img.width || 0;
+  const h = img.naturalHeight || img.height || 0;
+  if (w < 4 || h < 4) return img;
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = w;
+  offscreen.height = h;
+  const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return img;
+
+  ctx.drawImage(img, 0, 0, w, h);
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+
+  const cornerOffsets = [0, (w - 1) * 4, (h - 1) * w * 4, ((h - 1) * w + (w - 1)) * 4];
+  const r0 = data[cornerOffsets[0]];
+  const g0 = data[cornerOffsets[0] + 1];
+  const b0 = data[cornerOffsets[0] + 2];
+  const a0 = data[cornerOffsets[0] + 3];
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumA = 0;
+  for (let i = 0; i < cornerOffsets.length; i++) {
+    const o = cornerOffsets[i];
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    const a = data[o + 3];
+    if (a <= 2 || a >= 245) return img;
+    if (
+      Math.abs(r - r0) > 20 ||
+      Math.abs(g - g0) > 20 ||
+      Math.abs(b - b0) > 20 ||
+      Math.abs(a - a0) > 20
+    ) {
+      return img;
+    }
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    sumA += a;
+  }
+
+  const bgR = Math.round(sumR * 0.25);
+  const bgG = Math.round(sumG * 0.25);
+  const bgB = Math.round(sumB * 0.25);
+  const bgA = Math.round(sumA * 0.25);
+
+  const isBackdrop = (o: number): boolean => {
+    const a = data[o + 3];
+    if (a <= 2) return true;
+    return (
+      Math.abs(a - bgA) <= 18 &&
+      Math.abs(data[o] - bgR) <= 22 &&
+      Math.abs(data[o + 1] - bgG) <= 22 &&
+      Math.abs(data[o + 2] - bgB) <= 22
+    );
+  };
+
+  const total = w * h;
+  const mask = new Uint8Array(total); // 0 = unvisited, 1 = cleared backdrop, 2 = edge candidate
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const seed = (x: number, y: number) => {
+    const p = y * w + x;
+    if (mask[p] !== 0) return;
+    if (isBackdrop(p * 4)) {
+      mask[p] = 1;
+      queue[tail++] = p;
+    }
+  };
+
+  for (let x = 0; x < w; x++) {
+    seed(x, 0);
+    seed(x, h - 1);
+  }
+  for (let y = 1; y < h - 1; y++) {
+    seed(0, y);
+    seed(w - 1, y);
+  }
+
+  if (tail === 0) return img;
+
+  const pushNeighbor = (np: number) => {
+    if (mask[np] !== 0) return;
+    if (isBackdrop(np * 4)) {
+      mask[np] = 1;
+      queue[tail++] = np;
+    } else {
+      mask[np] = 2;
+    }
+  };
+
+  while (head < tail) {
+    const p = queue[head++];
+    const o = p * 4;
+    data[o] = 0;
+    data[o + 1] = 0;
+    data[o + 2] = 0;
+    data[o + 3] = 0;
+
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0) pushNeighbor(p - 1);
+    if (x + 1 < w) pushNeighbor(p + 1);
+    if (y > 0) pushNeighbor(p - w);
+    if (y + 1 < h) pushNeighbor(p + w);
+  }
+
+  // Smoothly un-blend anti-aliased edge pixels along the cleared backdrop boundary
+  const bgAlpha = bgA / 255;
+  const invOneMinusBg = 1 / Math.max(1e-4, 1 - bgAlpha);
+  const edgeQueue: number[] = [];
+  for (let p = 0; p < total; p++) {
+    if (mask[p] === 2) edgeQueue.push(p);
+  }
+
+  let edgeHead = 0;
+  const markSemiEdge = (np: number) => {
+    if (mask[np] === 0 && data[np * 4 + 3] < 245) {
+      mask[np] = 2;
+      edgeQueue.push(np);
+    }
+  };
+
+  while (edgeHead < edgeQueue.length) {
+    const p = edgeQueue[edgeHead++];
+    const o = p * 4;
+    const aOut = data[o + 3] / 255;
+    if (aOut <= bgAlpha + 0.015) {
+      data[o] = 0;
+      data[o + 1] = 0;
+      data[o + 2] = 0;
+      data[o + 3] = 0;
+      mask[p] = 1;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (x > 0) markSemiEdge(p - 1);
+      if (x + 1 < w) markSemiEdge(p + 1);
+      if (y > 0) markSemiEdge(p - w);
+      if (y + 1 < h) markSemiEdge(p + w);
+    } else if (aOut < 0.99) {
+      const aFg = Math.min(1, Math.max(0, (aOut - bgAlpha) * invOneMinusBg));
+      const invAFg = 1 / Math.max(aFg, 1e-4);
+      const oneMinusAFg = 1 - aFg;
+      data[o] = Math.round(
+        Math.min(255, Math.max(0, (data[o] * aOut - bgR * bgAlpha * oneMinusAFg) * invAFg))
+      );
+      data[o + 1] = Math.round(
+        Math.min(255, Math.max(0, (data[o + 1] * aOut - bgG * bgAlpha * oneMinusAFg) * invAFg))
+      );
+      data[o + 2] = Math.round(
+        Math.min(255, Math.max(0, (data[o + 2] * aOut - bgB * bgAlpha * oneMinusAFg) * invAFg))
+      );
+      data[o + 3] = Math.round(aFg * 255);
+    }
+  }
+
+  return imageData;
 }
 
 export function canvasViewportFit(width: number, height: number): { origin: Vec2; size: Vec2 } {

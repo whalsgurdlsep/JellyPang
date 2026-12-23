@@ -632,6 +632,12 @@ async function bootstrap(): Promise<void> {
     lastBgSimMs = now;
     prevTimestamp = now;
 
+    const width = Math.max(1, canvas.width || 1280);
+    const height = Math.max(1, canvas.height || 720);
+    const fit = canvasViewportFit(width, height);
+    const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
+    ui.setViewportScale(canvasScale);
+
     // Advance UI loading transition if user tabbed out right after pressing START
     const gState = game.getSession().getState();
     const command = ui.update(
@@ -646,11 +652,6 @@ async function bootstrap(): Promise<void> {
       rawSeconds,
       gState.outcome === Outcome.Failing
     );
-
-    const width = Math.max(1, canvas.width || 1280);
-    const height = Math.max(1, canvas.height || 720);
-    const fit = canvasViewportFit(width, height);
-    const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
 
     sceneManager.stepSimulationOnly({
       now,
@@ -722,6 +723,9 @@ async function bootstrap(): Promise<void> {
     resizeCanvas();
     const width = canvas.width;
     const height = canvas.height;
+    const fit = canvasViewportFit(width, height);
+    const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
+    ui.setViewportScale(canvasScale);
     const canvasPoint = surfacePointToCanvas(width, height, pointerPosSurface.x, pointerPosSurface.y);
 
     const anyKeyJustPressed = pressedKeys.size > 0;
@@ -787,20 +791,13 @@ async function bootstrap(): Promise<void> {
     }
 
     // Cursor feedback for interactive UI
-    canvas.style.cursor = !ui.hasWorld() || ui.getScreen() !== Screen.Game
-      ? ui.isHoveringClickable(canvasPoint)
-        ? 'pointer'
-        : 'default'
-      : 'default';
+    canvas.style.cursor = ui.isHoveringClickable(canvasPoint) ? 'pointer' : 'default';
 
     if (pressedKeys.has('F6')) orthographic = !orthographic;
     if (pressedKeys.has('F8')) previewLens = !previewLens;
 
     cameraState.renderWidth = currentRenderWidth;
     cameraState.renderHeight = currentRenderHeight;
-
-    const fit = canvasViewportFit(width, height);
-    const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
 
     const timing = sceneManager.step({
       now,
@@ -859,6 +856,12 @@ async function bootstrap(): Promise<void> {
     getProfilerSnapshot: () => profiler.getSnapshot(),
     getResolutionPreset: () => resolutionPreset,
     setResolutionPreset: (preset: ResolutionPreset) => applyResolutionPreset(preset),
+    getHudLayoutMetrics: () => {
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(1, rect.width || window.innerWidth || 1280);
+      const cssH = Math.max(1, rect.height || window.innerHeight || 720);
+      return ui.getHudLayoutMetrics(cssW, cssH);
+    },
     setRenderFlags: (flags: Parameters<typeof renderer.setDebugFlags>[0]) => renderer.setDebugFlags(flags),
     getCameraState: () => cameraState,
     setHideOriginalJellies: (hide: boolean) => {

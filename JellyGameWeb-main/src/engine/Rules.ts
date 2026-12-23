@@ -401,6 +401,11 @@ export class Session {
     this.status.targetLevel = clamp(Math.round(level), 1, this.rules.scales.length);
   }
 
+  private cameraSizeForLevel(level: number): number {
+    const lv = clamp(Math.round(level), 1, this.rules.scales.length);
+    return Math.max(0.01, this.rules.initialCameraSize + (lv - 1) * this.rules.cameraStep);
+  }
+
   restoreBearForRejoin(level: number, scale: number, r: number, g: number, b: number, score: number): void {
     const lv = clamp(Math.round(level || 1), 1, this.rules.scales.length);
     const targetScale = scale > 0 ? scale : this.rules.scales[lv - 1];
@@ -408,8 +413,7 @@ export class Session {
     this.status.failAnimationTime = 0;
     this.status.level = lv;
     this.status.modelScale = targetScale;
-    this.status.cameraSize =
-      lv <= 1 ? this.rules.initialCameraSize : this.rules.baseCameraSize + (lv - 1) * this.rules.cameraStep;
+    this.status.cameraSize = this.cameraSizeForLevel(lv);
     this.status.moveSpeed = this.rules.baseMoveSpeed * Math.pow(1.2, lv - 1);
     this.status.jumpForce = this.rules.baseJumpForce + (lv - 1) * this.rules.jumpBonus;
     const col: IntColor3 = {
@@ -471,7 +475,6 @@ export class Session {
 
   absorb(type: ColorType, jelly = 0): void {
     if (this.status.outcome !== Outcome.Playing) return;
-    this.status.absorbedSinceGrowth++;
     this.status.score += this.rules.scorePerJelly;
     this.status.scoreMission = this.status.score >= this.rules.targetScore;
     this.emit('JellyAbsorbed', jelly);
@@ -488,12 +491,17 @@ export class Session {
       this.beginColor(saturate(addColor3(target, { r: d, g: d, b: d })), 0.5);
     }
 
+    const canGrow = this.status.level < this.rules.scales.length || this.queuedScale.includes(-1);
+    if (!canGrow) {
+      this.status.absorbedSinceGrowth = 0;
+      return;
+    }
+
+    this.status.absorbedSinceGrowth++;
     if (this.status.absorbedSinceGrowth >= this.rules.growthCount) {
       this.status.absorbedSinceGrowth = 0;
       this.queuedScale.push(1);
       this.beginScaleChange();
-      this.queuedCamera.push([this.rules.cameraStep, this.rules.cameraGrowSeconds]);
-      this.status.jumpForce = this.rules.baseJumpForce + (this.status.level >= 3 ? this.rules.jumpBonus : 0);
     }
   }
 
@@ -503,7 +511,6 @@ export class Session {
     }
     this.queuedScale.push(-1);
     this.beginScaleChange();
-    this.queuedCamera.push([-this.rules.cameraStep, this.rules.cameraShrinkSeconds]);
     return true;
   }
 
@@ -514,6 +521,11 @@ export class Session {
       if (next < 1 || next > this.rules.scales.length) continue;
       this.status.level = next;
       this.scaleDirection = direction;
+      this.status.jumpForce = this.rules.baseJumpForce + (this.status.level >= 3 ? this.rules.jumpBonus : 0);
+      this.queuedCamera.push([
+        this.cameraSizeForLevel(this.status.level),
+        direction > 0 ? this.rules.cameraGrowSeconds : this.rules.cameraShrinkSeconds,
+      ]);
       this.modelTween.reset(
         this.status.modelScale,
         this.rules.scales[this.status.level - 1],
@@ -625,8 +637,8 @@ export class Session {
 
   updateUnscaled(seconds: number): void {
     if (!this.cameraTween.active && this.queuedCamera.length > 0) {
-      const [change, duration] = this.queuedCamera.shift()!;
-      this.cameraTween.reset(this.status.cameraSize, Math.max(0.01, this.status.cameraSize + change), duration, true);
+      const [targetSize, duration] = this.queuedCamera.shift()!;
+      this.cameraTween.reset(this.status.cameraSize, Math.max(0.01, targetSize), duration, true);
     }
     if (this.cameraTween.active) {
       this.status.cameraSize = this.cameraTween.advance(seconds);

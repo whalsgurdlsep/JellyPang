@@ -1698,6 +1698,7 @@
 
     const elMatchHud = document.getElementById('mp-match-hud');
     const elMode2Quest = document.getElementById('mp-mode2-quest');
+    const elTopbar = root.querySelector('.mp-topbar');
     const elModeChip = document.getElementById('mp-mode-chip');
     const elServerClock = document.getElementById('mp-server-clock');
     const elHudExtra = document.getElementById('mp-hud-extra');
@@ -2299,6 +2300,46 @@
       renderServerList();
     }
 
+    function setStyleIfChanged(el, prop, value) {
+      if (el && el.style[prop] !== value) {
+        el.style[prop] = value;
+      }
+    }
+
+    function syncResponsiveOverlayLayout(metrics, hudActive) {
+      if (!hudActive || !metrics) {
+        setStyleIfChanged(elTopbar, 'right', '');
+        setStyleIfChanged(elTopbar, 'top', '');
+        setStyleIfChanged(elPlayersCard, 'right', '');
+        setStyleIfChanged(elPlayersCard, 'top', '');
+        setStyleIfChanged(elLobbyPanel, 'right', '');
+        setStyleIfChanged(elLobbyPanel, 'top', '');
+        return;
+      }
+
+      const topbarW = Math.max(180, elTopbar ? (elTopbar.offsetWidth || 240) : 240);
+      const topbarH = Math.max(32, elTopbar ? (elTopbar.offsetHeight || 34) : 34);
+      const availBetween = metrics.hudButtons.left - metrics.hudTimer.right - 20;
+
+      let rightPx = 12;
+      let topPx = 12;
+      if (availBetween >= topbarW) {
+        rightPx = Math.max(12, Math.round((metrics.cssW - metrics.hudButtons.left) + 12));
+        topPx = 12;
+      } else {
+        rightPx = 12;
+        topPx = Math.round(metrics.hudButtons.bottom + 8);
+      }
+
+      const panelTopPx = topPx + topbarH + 8;
+      setStyleIfChanged(elTopbar, 'right', `${rightPx}px`);
+      setStyleIfChanged(elTopbar, 'top', `${topPx}px`);
+      setStyleIfChanged(elPlayersCard, 'right', `${rightPx}px`);
+      setStyleIfChanged(elPlayersCard, 'top', `${panelTopPx}px`);
+      setStyleIfChanged(elLobbyPanel, 'right', `${rightPx}px`);
+      setStyleIfChanged(elLobbyPanel, 'top', `${panelTopPx}px`);
+    }
+
     function updateMatchHudBar() {
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
@@ -2308,6 +2349,10 @@
       const isPlayingSurvival = isPlaying && state.selectedModeId === 'survival';
       const isPlayingPaint = isPlaying && state.selectedModeId === 'color_paint';
 
+      const metrics = dbg && typeof dbg.getHudLayoutMetrics === 'function' ? dbg.getHudLayoutMetrics() : null;
+      const hudActive = Boolean(metrics && metrics.inGameHudVisible && !isPlayingSurvival);
+      syncResponsiveOverlayLayout(metrics, hudActive);
+
       // Position custom mode quest speech bubble over Mode 1 quest bubble for Modes 2, 3, 4
       if (isPlayingBattle || isPlayingSurvival || isPlayingPaint) {
         const cssW = window.innerWidth || 1280;
@@ -2315,18 +2360,18 @@
         const refAspect = 1280 / 720;
         const fitW = Math.max(1, Math.min(cssW, cssH * refAspect));
         const fitH = fitW / refAspect;
-        const originX = (cssW - fitW) * 0.5;
-        const originY = (cssH - fitH) * 0.5;
 
-        const left = originX + 0.007 * fitW;
-        const width = 0.226 * fitW;
-        const height = 0.172 * fitH;
-        const top = originY + (1 - 0.805556 - 0.165278) * fitH - 2;
+        const useW = metrics ? metrics.fitW : fitW;
+        const useH = metrics ? metrics.fitH : fitH;
+        const left = metrics ? (metrics.goal.left - 0.002 * metrics.fitW) : (0.007 * fitW);
+        const top = metrics ? (metrics.goal.top - 2) : ((1 - 0.805556 - 0.165278) * fitH - 2);
+        const width = 0.226 * useW;
+        const height = 0.172 * useH;
 
-        elMode2Quest.style.left = `${Math.round(left)}px`;
-        elMode2Quest.style.top = `${Math.round(top)}px`;
-        elMode2Quest.style.width = `${Math.round(Math.max(150, width))}px`;
-        elMode2Quest.style.height = `${Math.round(Math.max(58, height))}px`;
+        setStyleIfChanged(elMode2Quest, 'left', `${Math.round(left)}px`);
+        setStyleIfChanged(elMode2Quest, 'top', `${Math.round(top)}px`);
+        setStyleIfChanged(elMode2Quest, 'width', `${Math.round(Math.max(150, width))}px`);
+        setStyleIfChanged(elMode2Quest, 'height', `${Math.round(Math.max(58, height))}px`);
 
         const qTitle = elMode2Quest.querySelector('.mp-mode2-quest-title');
         const qSub = elMode2Quest.querySelector('.mp-mode2-quest-sub');
@@ -2349,8 +2394,15 @@
 
       // Classic mode already renders its own WebGL2 UI (timer/goal/score), so keep only the web UI on screen.
       if (!isPlaying || isPlayingClassic) {
+        setStyleIfChanged(elMatchHud, 'top', '');
         elMatchHud.classList.add('hidden');
         return;
+      }
+
+      if (hudActive && metrics && (isPlayingBattle || isPlayingPaint)) {
+        setStyleIfChanged(elMatchHud, 'top', `${Math.round(metrics.hudTimer.bottom + 6)}px`);
+      } else {
+        setStyleIfChanged(elMatchHud, 'top', '');
       }
 
       elMatchHud.classList.remove('hidden');

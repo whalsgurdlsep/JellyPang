@@ -271,6 +271,7 @@ export class UiFlow {
   private slider = '';
   private pressed = '';
   private lobbyBackdropActive = false;
+  private hudCanvasScale: Vec2 = { x: 1, y: 1 };
   private readonly effects: number[][] = [[], [], []];
 
   constructor(manifest: PresentationJson, audio: AudioEngine, report?: EventSink) {
@@ -388,6 +389,84 @@ export class UiFlow {
     this.lobbyBackdropActive = active;
   }
 
+  isLobbyBackdropActive(): boolean {
+    return this.lobbyBackdropActive;
+  }
+
+  setViewportScale(canvasScale: Vec2): void {
+    this.hudCanvasScale = { x: canvasScale.x, y: canvasScale.y };
+  }
+
+  private hudEdgeShift(canvasScale: Vec2): Vec2 {
+    return {
+      x: Math.max(0, (1 / Math.max(1e-4, canvasScale.x) - 1) * 0.5),
+      y: Math.max(0, (1 / Math.max(1e-4, canvasScale.y) - 1) * 0.5),
+    };
+  }
+
+  private hudTopLeftOffset(canvasScale: Vec2): Vec2 {
+    const shift = this.hudEdgeShift(canvasScale);
+    return { x: -shift.x, y: shift.y };
+  }
+
+  private hudTopCenterOffset(canvasScale: Vec2): Vec2 {
+    const shift = this.hudEdgeShift(canvasScale);
+    return { x: 0, y: shift.y };
+  }
+
+  private hudTopRightOffset(canvasScale: Vec2): Vec2 {
+    const shift = this.hudEdgeShift(canvasScale);
+    return { x: shift.x + 0.012, y: shift.y };
+  }
+
+  getHudLayoutMetrics(
+    cssW: number,
+    cssH: number
+  ): {
+    cssW: number;
+    cssH: number;
+    fitW: number;
+    fitH: number;
+    inGameHudVisible: boolean;
+    goal: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+    hudTimer: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+    hudButtons: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  } {
+    const refAspect = 1280 / 720;
+    const fitW = Math.max(1, Math.min(cssW, cssH * refAspect));
+    const fitH = fitW / refAspect;
+    const originX = (cssW - fitW) * 0.5;
+    const originY = (cssH - fitH) * 0.5;
+    const scale: Vec2 = { x: fitW / Math.max(1, cssW), y: fitH / Math.max(1, cssH) };
+
+    const toCssRect = (layerName: string, offset: Vec2) => {
+      const r = this.get(layerName).rect;
+      const left = originX + (r.x + offset.x) * fitW;
+      const width = r.w * fitW;
+      const bottom = cssH - (originY + (r.y + offset.y) * fitH);
+      const height = r.h * fitH;
+      return {
+        left,
+        top: bottom - height,
+        right: left + width,
+        bottom,
+        width,
+        height,
+      };
+    };
+
+    return {
+      cssW,
+      cssH,
+      fitW,
+      fitH,
+      inGameHudVisible: this.flow.screen === Screen.Game && !this.lobbyBackdropActive,
+      goal: toCssRect('goal-0-4', this.hudTopLeftOffset(scale)),
+      hudTimer: toCssRect('hud-timer', this.hudTopCenterOffset(scale)),
+      hudButtons: toCssRect('hud-buttons', this.hudTopRightOffset(scale)),
+    };
+  }
+
   showsMinimap(): boolean {
     return this.flow.screen === Screen.Game;
   }
@@ -408,8 +487,13 @@ export class UiFlow {
     }
     const layer = this.layers.get(layerName);
     if (layer) {
+      let testPoint = point;
+      if (this.flow.screen === Screen.Game) {
+        const off = this.hudTopRightOffset(this.hudCanvasScale);
+        testPoint = { x: point.x - off.x, y: point.y - off.y };
+      }
       for (const [btn, box] of layer.hits) {
-        if (rectContains(box, point)) return btn;
+        if (rectContains(box, testPoint)) return btn;
       }
     }
     return '';
@@ -668,31 +752,43 @@ export class UiFlow {
     }
   }
 
-  private drawHud(sprites: SpriteQuad[], status: Status, goalReached: boolean): void {
+  private drawHud(sprites: SpriteQuad[], status: Status, goalReached: boolean, canvasScale: Vec2): void {
     const rem = Math.floor(Math.max(0, status.remaining));
     const min = String(Math.floor(rem / 60)).padStart(2, '0');
     const sec = String(rem % 60).padStart(2, '0');
-    this.drawLayer(sprites, 'hud-timer');
-    this.drawNumbers(sprites, `${min}:${sec}`, { x: 0.5, y: 0.943 }, 1);
+    const topLeft = this.hudTopLeftOffset(canvasScale);
+    const topCenter = this.hudTopCenterOffset(canvasScale);
+    const topRight = this.hudTopRightOffset(canvasScale);
+
+    this.drawLayer(sprites, 'hud-timer', topCenter);
+    this.drawNumbers(sprites, `${min}:${sec}`, { x: 0.5 + topCenter.x, y: 0.943 + topCenter.y }, 1);
     if (this.showScore) {
-      this.drawNumbers(sprites, String(status.score), { x: 0.5, y: 0.899 }, 0.6);
+      this.drawNumbers(sprites, String(status.score), { x: 0.5 + topCenter.x, y: 0.899 + topCenter.y }, 0.6);
     }
-    this.drawLayer(sprites, `goal-${status.targetType}-${status.targetLevel}`);
+    this.drawLayer(sprites, `goal-${status.targetType}-${status.targetLevel}`, topLeft);
     const linR = Math.pow(status.systemColor.r / 255, 2.2);
     const linG = Math.pow(status.systemColor.g / 255, 2.2);
     const linB = Math.pow(status.systemColor.b / 255, 2.2);
-    this.drawLayer(sprites, 'hud-current', { x: 0, y: 0 }, 1, { x: linR, y: linG, z: linB, w: 1 });
-    this.drawLayer(sprites, `current-level-${status.level}`);
+    this.drawLayer(sprites, 'hud-current', topLeft, 1, { x: linR, y: linG, z: linB, w: 1 });
+    this.drawLayer(sprites, `current-level-${status.level}`, topLeft);
     if (goalReached) {
-      this.drawLayer(sprites, 'hud-check');
+      this.drawLayer(sprites, 'hud-check', topLeft);
     }
-    this.drawLayer(sprites, 'hud-buttons');
+    this.drawLayer(sprites, 'hud-buttons', topRight);
   }
 
   draw(status: Status, goalReached: boolean, viewProjection: Mat4, player: Vec3, canvasScale: Vec2): SpriteQuad[] {
     const sprites: SpriteQuad[] = [];
     const screen = this.getScreen();
     const elapsed = this.flow.elapsed;
+    this.hudCanvasScale = { x: canvasScale.x, y: canvasScale.y };
+    const edgeShift = this.hudEdgeShift(canvasScale);
+    const fullViewportRect: Rect = {
+      x: -edgeShift.x,
+      y: -edgeShift.y,
+      w: 1 + edgeShift.x * 2,
+      h: 1 + edgeShift.y * 2,
+    };
 
     switch (screen) {
       case Screen.Title:
@@ -736,7 +832,7 @@ export class UiFlow {
         break;
       }
       case Screen.Game: {
-        this.drawHud(sprites, status, goalReached);
+        this.drawHud(sprites, status, goalReached, canvasScale);
         for (let i = 0; i < this.effects.length; i++) {
           const name = EFFECT_NAMES[i];
           const layer = this.get(name);
@@ -765,18 +861,18 @@ export class UiFlow {
           }
         }
         if (this.entryFade > 0) {
-          this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: this.entryFade });
+          this.drawQuad(sprites, '', fullViewportRect, { x: 0, y: 0, z: 0, w: this.entryFade });
         }
         break;
       }
       case Screen.Settings:
       case Screen.Help:
       case Screen.GameMenu:
-        this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
+        this.drawQuad(sprites, '', fullViewportRect, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
         this.drawLayer(sprites, SCREEN_NAMES[screen]);
         break;
       case Screen.GameAudio:
-        this.drawQuad(sprites, '', { x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
+        this.drawQuad(sprites, '', fullViewportRect, { x: 0, y: 0, z: 0, w: MENU_DIM_ALPHA });
         this.drawLayer(sprites, 'settings');
         this.drawLayer(sprites, 'audio');
         this.drawVolumes(sprites, 'audio');
