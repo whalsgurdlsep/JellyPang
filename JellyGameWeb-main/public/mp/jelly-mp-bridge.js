@@ -2930,6 +2930,9 @@
           sendRoomMeta: (locked, meta) => {
             sendJson({ type: 'room_meta', locked: !!locked, meta });
           },
+          sendQaLog: (eventName, data) => {
+            sendJson({ type: 'qa_log', event: eventName, data });
+          },
           exportWorldJellies: (expectedMatchId) => {
             const dbg = window.__jellyDebug;
             if (dbg && typeof dbg.exportWorldJellies === 'function') {
@@ -3846,6 +3849,43 @@
     }, 1000);
     window.addEventListener('beforeunload', () => {
       try { localStorage.removeItem(`jelly_mp_tab_alive_${state.sessionToken}`); } catch (_) { /* ignore */ }
+      if (state.connected && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          let pos = null;
+          let scale = 2;
+          let scaleLevel = 1;
+          let score = 0;
+          if (state.phase === 'playing' && state.selectedModeId === 'survival') {
+            const sl = state.survivalLocal;
+            pos = { x: Math.round(sl.x * 100) / 100, y: Math.round(sl.y * 100) / 100, z: Math.round(sl.z * 100) / 100 };
+            scale = sl.scale || 2;
+            scaleLevel = sl.level || 1;
+          } else if (window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
+            const p = window.__jellyDebug.getPlayerPos();
+            const st = typeof window.__jellyDebug.getStatus === 'function' ? window.__jellyDebug.getStatus() : null;
+            pos = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100 };
+            scale = st ? Math.round((st.modelScale || 2) * 100) / 100 : 2;
+            scaleLevel = st ? (st.level || 1) : 1;
+            score = st ? (st.score || 0) : 0;
+          }
+          const payload = JSON.stringify({
+            event: 'client_unload',
+            room: state.activeServer,
+            senderId: state.myId,
+            sender: state.nickname,
+            data: {
+              phase: state.phase,
+              mode: state.selectedModeId,
+              isHost: state.isHost,
+              pos,
+              scale,
+              scaleLevel,
+              score,
+            },
+          });
+          navigator.sendBeacon('/api/qa-log', new Blob([payload], { type: 'application/json' }));
+        } catch (_) { /* ignore */ }
+      }
     });
 
     setInterval(() => {

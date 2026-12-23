@@ -356,6 +356,7 @@
       this.sendRelay = options.sendRelay;
       this.onLocalMessage = options.onLocalMessage;
       this.sendRoomMeta = options.sendRoomMeta;
+      this.sendQaLog = options.sendQaLog || null;
       this.exportWorldJellies = options.exportWorldJellies || null;
       this.consumeWorldJelly = options.consumeWorldJelly || null;
 
@@ -379,6 +380,13 @@
 
     static get MODES() {
       return GAME_MODES;
+    }
+
+    _logQa(eventName, data) {
+      if (!this.sendQaLog) return;
+      try {
+        this.sendQaLog(eventName, data);
+      } catch (_) { /* ignore */ }
     }
 
     _now() {
@@ -448,6 +456,7 @@
         alive: true,
         disconnected: false,
         disconnectedAtMs: 0,
+        disconnectedAtPos: null,
         justRejoined: false,
         survivalJelliesEaten: 0,
         lastFallHandledAtMs: 0,
@@ -676,7 +685,33 @@
             assignedB: typeof prevHostCache.assignedB === 'number' ? prevHostCache.assignedB : null,
           });
           this.players.set(ghost.id, ghost);
+          ghost.disconnectedAtPos = { x: round2(ghost.x), y: round2(ghost.y), z: round2(ghost.z) };
           this.room.disconnectedByToken.set(prevHostCache.sessionToken, ghost);
+          this._logQa('player_disconnected', {
+            playerId: ghost.id,
+            playerName: ghost.name,
+            phase: this.room.phase,
+            mode: this.room.selectedModeId,
+            reason: 'host_left',
+            pos: ghost.disconnectedAtPos,
+            scale: round2(ghost.scale),
+            scaleLevel: ghost.scaleLevel,
+            score: ghost.score,
+            alive: ghost.alive,
+          });
+        } else if (prevHostCache) {
+          this._logQa('player_disconnected', {
+            playerId: prevHostCache.id,
+            playerName: prevHostCache.name,
+            phase: this.room.phase,
+            mode: this.room.selectedModeId,
+            reason: 'host_left',
+            pos: { x: round2(prevHostCache.x || 0), y: round2(prevHostCache.y || 0), z: round2(prevHostCache.z || 0) },
+            scale: round2(prevHostCache.scale || 2),
+            scaleLevel: prevHostCache.scaleLevel || 1,
+            score: prevHostCache.score || 0,
+            alive: prevHostCache.alive !== false,
+          });
         }
         const wasReady = !!(prevHostCache && prevHostCache.isReady);
         const hadVoted = !!(prevHostCache && prevHostCache.votedModeId);
@@ -907,6 +942,24 @@
 
         this.players.set(peer.id, rec);
         rejoined = true;
+        const dcPos = saved.disconnectedAtPos || { x: round2(saved.x || 0), y: round2(saved.y || 0), z: round2(saved.z || 0) };
+        const rjPos = { x: round2(rec.x), y: round2(rec.y), z: round2(rec.z) };
+        const movedDist = round2(Math.hypot(rjPos.x - dcPos.x, rjPos.z - dcPos.z));
+        const awaySec = saved.disconnectedAtMs ? round2(Math.max(0, (nowMs - saved.disconnectedAtMs) / 1000)) : 0;
+        this._logQa('player_rejoined', {
+          oldPlayerId,
+          newPlayerId: peer.id,
+          playerName: rec.name,
+          mode: this.room.selectedModeId,
+          disconnectPos: dcPos,
+          rejoinPos: rjPos,
+          movedWhileDisconnected: movedDist,
+          scale: round2(rec.scale),
+          scaleLevel: rec.scaleLevel,
+          score: rec.score,
+          alive: rec.alive,
+          awaySeconds: awaySec,
+        });
         this._emitToAll(
           {
             type: 'system',
@@ -950,9 +1003,26 @@
       const displayName = leaving?.name || peerName || '플레이어';
 
       // During an active match, keep the player's bear standing in place waiting for reconnect!
+      if (leaving) {
+        const leavePos = { x: round2(leaving.x), y: round2(leaving.y), z: round2(leaving.z) };
+        this._logQa('player_disconnected', {
+          playerId: peerId,
+          playerName: displayName,
+          phase: this.room.phase,
+          mode: this.room.selectedModeId,
+          reason: 'peer_left',
+          pos: leavePos,
+          scale: round2(leaving.scale),
+          scaleLevel: leaving.scaleLevel,
+          score: leaving.score,
+          alive: leaving.alive,
+        });
+      }
+
       if (this.room.phase === 'playing' && leaving && leaving.sessionToken) {
         leaving.disconnected = true;
         leaving.disconnectedAtMs = nowMs;
+        leaving.disconnectedAtPos = { x: round2(leaving.x), y: round2(leaving.y), z: round2(leaving.z) };
         leaving.isBackground = true;
         leaving.anim = 'idle';
         this.room.disconnectedByToken.set(leaving.sessionToken, leaving);
@@ -1677,6 +1747,12 @@
       } else if (this.room.selectedModeId === 'color_paint') {
         this._initColorPaintState(nowMs);
       }
+
+      this._logQa('match_started', {
+        mode: this.room.selectedModeId,
+        worldMatchId: this.room.worldMatchId,
+        players: Array.from(this.players.values()).map((pl) => ({ id: pl.id, name: pl.name })),
+      });
     }
 
     _finishMatchByTimeout(nowMs) {
@@ -1686,6 +1762,13 @@
       this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
       this.room.winnerId = top ? top.id : null;
       this.room.winnerName = top ? top.name : null;
+
+      this._logQa('match_ended', {
+        mode: this.room.selectedModeId,
+        reason: 'timeout',
+        winnerId: this.room.winnerId,
+        winnerName: this.room.winnerName,
+      });
 
       const msg = top
         ? `🏁 시간 종료! 🏆 우승: ${top.name}`

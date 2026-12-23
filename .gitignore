@@ -19,8 +19,10 @@ WebsocketServer/WebsocketServer/JellyGameWeb-main/
 WebsocketServer/WebsocketServer/JellygameWeb-main/
 **/*.zip
 
-# Personal work notes (optional: remove line below if you want to commit it)
+# Personal work notes & QA logs
 WebsocketServer/WebsocketServer/AntigravityMemo.csv
+WebsocketServer/WebsocketServer/logs/
+**/logs/*.jsonl
 
 # OS / Editor
 .DS_Store

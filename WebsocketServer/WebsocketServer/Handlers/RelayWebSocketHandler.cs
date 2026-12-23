@@ -176,6 +176,10 @@ public sealed class RelayWebSocketHandler
                 await _relayService.SendPongAsync(client, envelope.ClientTimeMs, cancellationToken);
                 break;
 
+            case "qa_log":
+                _relayService.HandleQaLog(client.Id, envelope);
+                break;
+
             default:
                 // 알 수 없는 커스텀 메시지는 같은 방의 다른 게임 피어들에게 순수 에코 중계
                 await _relayService.HandleRawEchoAsync(client.Id, doc.RootElement.Clone(), cancellationToken);

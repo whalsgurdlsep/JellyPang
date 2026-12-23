@@ -91,6 +91,18 @@ public sealed class RelayClientEnvelope
     /// </summary>
     [JsonPropertyName("clientTimeMs")]
     public long? ClientTimeMs { get; set; }
+
+    /// <summary>
+    /// qa_log 전용: 이벤트 이름 (예: player_disconnected, player_rejoined)
+    /// </summary>
+    [JsonPropertyName("event")]
+    public string? Event { get; set; }
+
+    /// <summary>
+    /// qa_log 전용: 서버가 해석하지 않는 임의 이벤트 데이터
+    /// </summary>
+    [JsonPropertyName("data")]
+    public JsonElement? Data { get; set; }
 }
 
 /// <summary>

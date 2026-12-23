@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using WebsocketServer.Handlers;
@@ -7,6 +8,7 @@ using WebsocketServer.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 // 범용 방 기반 WebSocket 에코/릴레이 서버 서비스 (게임 코어·모드 무관)
+builder.Services.AddSingleton<QaEventLogService>();
 builder.Services.AddSingleton<RelayServerService>();
 builder.Services.AddSingleton<RelayWebSocketHandler>();
 
@@ -161,12 +163,90 @@ app.MapGet("/api/jelly/rooms", (RelayServerService relayService) => Results.Ok(n
     rooms = relayService.GetRooms()
 }));
 
-app.MapGet("/api/status", (RelayServerService relayService) => Results.Ok(new
+app.MapPost("/api/qa-log", async (HttpContext context, QaEventLogService qaLog) =>
+{
+    if (!qaLog.Enabled)
+    {
+        return Results.Ok(new { logged = false });
+    }
+
+    using var reader = new StreamReader(context.Request.Body);
+    var body = await reader.ReadToEndAsync();
+    if (string.IsNullOrWhiteSpace(body) || body.Length > 32768)
+    {
+        return Results.BadRequest(new { error = "Invalid QA log payload" });
+    }
+
+    try
+    {
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return Results.BadRequest(new { error = "JSON object required" });
+        }
+
+        var root = doc.RootElement;
+        var eventName = root.TryGetProperty("event", out var evProp) && evProp.ValueKind == JsonValueKind.String
+            ? evProp.GetString() ?? "http_event"
+            : "http_event";
+        var room = root.TryGetProperty("room", out var rProp) && rProp.ValueKind == JsonValueKind.String
+            ? rProp.GetString()
+            : null;
+        var senderId = root.TryGetProperty("senderId", out var sidProp) && sidProp.ValueKind == JsonValueKind.String
+            ? sidProp.GetString()
+            : null;
+        var sender = root.TryGetProperty("sender", out var sProp) && sProp.ValueKind == JsonValueKind.String
+            ? sProp.GetString()
+            : null;
+        JsonElement? data = root.TryGetProperty("data", out var dProp)
+            ? dProp.Clone()
+            : root.Clone();
+
+        qaLog.Record("http", eventName, room, senderId, sender, data);
+        return Results.Ok(new { logged = true });
+    }
+    catch (JsonException)
+    {
+        return Results.BadRequest(new { error = "Invalid JSON" });
+    }
+});
+
+app.MapGet("/api/qa-logs", (string? date, int? limit, int? download, QaEventLogService qaLog) =>
+{
+    if (download == 1)
+    {
+        var path = qaLog.TryGetLogFilePath(date);
+        if (path is null)
+        {
+            return Results.NotFound(new { error = "Log file not found" });
+        }
+
+        return Results.File(path, "application/x-ndjson", Path.GetFileName(path));
+    }
+
+    var dates = qaLog.ListLogDates();
+    var targetDate = string.IsNullOrWhiteSpace(date)
+        ? (dates.Count > 0 ? dates[0] : DateTimeOffset.Now.ToString("yyyy-MM-dd"))
+        : date.Trim();
+    var events = qaLog.ReadRecent(targetDate, limit ?? 200);
+    return Results.Ok(new
+    {
+        enabled = qaLog.Enabled,
+        directory = qaLog.LogDirectory,
+        date = targetDate,
+        dates,
+        count = events.Count,
+        events
+    });
+});
+
+app.MapGet("/api/status", (RelayServerService relayService, QaEventLogService qaLog) => Results.Ok(new
 {
     status = "running",
     architecture = "pure-room-echo-relay",
     serverTimeMs = RelayServerService.NowMs(),
     ready = hasClientDist,
+    qaLogEnabled = qaLog.Enabled,
     totalConnections = relayService.ConnectedCount,
     gamePlayers = relayService.GameClientCount,
     chatUsers = relayService.ChatClientCount,
@@ -180,7 +260,9 @@ app.MapGet("/api/status", (RelayServerService relayService) => Results.Ok(new
         wsJellyAlias = "/ws/jelly",
         wsChat = "/ws",
         timeApi = "/api/time",
-        roomsApi = "/api/rooms"
+        roomsApi = "/api/rooms",
+        qaLogApi = "/api/qa-log",
+        qaLogsApi = "/api/qa-logs"
     }
 }));
 

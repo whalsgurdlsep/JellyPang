@@ -37,11 +37,13 @@ public sealed class RelayServerService
     private readonly Dictionary<string, RelayPeerState> _peers = new();
     private readonly Dictionary<string, RelayRoomState> _rooms = new(StringComparer.OrdinalIgnoreCase);
     private readonly ILogger<RelayServerService> _logger;
+    private readonly QaEventLogService _qaLog;
     private long _joinSequence;
 
-    public RelayServerService(ILogger<RelayServerService> logger)
+    public RelayServerService(ILogger<RelayServerService> logger, QaEventLogService qaLog)
     {
         _logger = logger;
+        _qaLog = qaLog;
         foreach (var (id, label) in DefaultRooms)
         {
             _rooms[id] = new RelayRoomState
@@ -683,6 +685,27 @@ public sealed class RelayServerService
         return conn.SendAsync(bytes, dropIfBusy: false, ct);
     }
 
+    public void HandleQaLog(string senderId, RelayClientEnvelope envelope)
+    {
+        string? roomId = null;
+        string? nickname = null;
+
+        lock (_lock)
+        {
+            if (_peers.TryGetValue(senderId, out var sender))
+            {
+                roomId = sender.IsJoined ? sender.Room : null;
+                nickname = sender.Nickname;
+            }
+        }
+
+        var eventName = !string.IsNullOrWhiteSpace(envelope.Event)
+            ? envelope.Event!
+            : (!string.IsNullOrWhiteSpace(envelope.Content) ? envelope.Content! : "client_event");
+        var data = envelope.Data ?? envelope.Payload;
+        _qaLog.Record("ws", eventName, roomId ?? envelope.Room, senderId, nickname, data);
+    }
+
     private void LeaveRoomLocked(
         RelayPeerState peer,
         List<(List<RelayClientConnection> Targets, byte[] Payload, bool DropIfBusy)> outbound,
@@ -717,6 +740,16 @@ public sealed class RelayServerService
 
         if (remainingGameCount == 0)
         {
+            if (peer.ClientType == "game")
+            {
+                var summaryJson = JsonSerializer.SerializeToElement(new
+                {
+                    wasHost,
+                    wasLocked = room.Locked,
+                    roomMeta = room.Meta
+                }, JsonOptions);
+                _qaLog.Record("server", "last_peer_disconnected", room.Id, peer.Id, peer.Nickname, summaryJson);
+            }
             room.HostId = null;
             room.Locked = false;
             room.LockedMemberTokens.Clear();

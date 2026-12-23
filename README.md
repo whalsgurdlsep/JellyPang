@@ -60,7 +60,9 @@ JellyPang/
         ├── Program.cs                  # WS 라우팅(/ws/relay, /ws/jelly, /ws), 방/시간 REST API, dist 서빙
         ├── Models/RelayModels.cs       # 릴레이 봉투/방/피어 DTO
         ├── Services/RelayServerService.cs # 방 관리, 방장 선출/승계, 순수 에코/릴레이
+        ├── Services/QaEventLogService.cs  # 게임 무관 QA 이벤트 로거 (터미널 + logs/qa-YYYY-MM-DD.jsonl)
         ├── Handlers/RelayWebSocketHandler.cs # WebSocket 수신 루프
+        ├── logs/                       # QA 테스트 로그 출력 (.gitignore 제외 대상)
         └── wwwroot/                    # 통합 채팅 UI (chat.html, app.js, style.css)
 ```
 
@@ -121,6 +123,8 @@ dotnet run --urls "http://0.0.0.0:5000"
 | `GET` | `/api/rooms` | 방 목록(`id`, `label`, `locked`, `joinable`, `hostId`, `gamePlayers`, `chatUsers`, `meta`) |
 | `POST` | `/api/rooms` | 새 방 생성 (`{ roomId?, label? }`) |
 | `GET` | `/api/status` | 서버 상태, 접속자 수, 엔드포인트 정보 |
+| `POST` | `/api/qa-log` | 범용 QA 이벤트 기록 (터미널 출력 + `logs/qa-YYYY-MM-DD.jsonl` 저장) |
+| `GET` | `/api/qa-logs` | QA 로그 조회 (`?date=YYYY-MM-DD&limit=200`, `?download=1`로 파일 다운로드) |
 
 ### WebSocket 엔드포인트
 - `WS /ws/relay` — 범용 게임/앱 릴레이 기본 엔드포인트 (`clientType = "game"`)
@@ -136,6 +140,7 @@ dotnet run --urls "http://0.0.0.0:5000"
 | `room_meta` | `{ "type": "room_meta", "locked": true, "meta": { "phase": "playing" } }` | **방장 전용** — 방 잠금 및 방 목록용 불투명 메타데이터 갱신 |
 | `chat` | `{ "type": "chat", "content": "안녕하세요" }` | 같은 방 게임+채팅 유저 전원에게 채팅 중계 |
 | `ping` | `{ "type": "ping", "clientTimeMs": 1700000000000 }` | RTT 측정 및 서버 시각 동기화 |
+| `qa_log` | `{ "type": "qa_log", "event": "player_disconnected", "data": { ... } }` | 게임 무관 QA 이벤트를 터미널 및 `logs/qa-YYYY-MM-DD.jsonl`에 기록 |
 | *(기타 임의 JSON)* | `{ "type": "custom_move", "x": 10, "y": 20 }` | 미정의 타입은 자동으로 같은 방의 다른 `game` 피어들에게 `relay`로 순수 에코 |
 
 ### Server → Client 메시지

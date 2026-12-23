@@ -24,4 +24,5 @@ dotnet run --urls "http://0.0.0.0:5000"
 - **게임 클라이언트**: `http://localhost:5000/`
 - **범용 릴레이 WebSocket**: `WS /ws/relay` (별칭: `WS /ws/jelly`)
 - **통합 채팅창**: `http://localhost:5000/chat.html` (`WS /ws`)
-- **REST API**: `GET /api/status`, `GET/POST /api/rooms`, `GET /api/time`
+- **REST API**: `GET /api/status`, `GET/POST /api/rooms`, `GET /api/time`, `POST /api/qa-log`, `GET /api/qa-logs`
+- **QA 로그 저장 경로**: `logs/qa-YYYY-MM-DD.jsonl` (`appsettings.json`의 `QaLog:Enabled`, `Directory`, `RetainDays`로 제어)
