@@ -1,0 +1,1963 @@
+// JellyPang Host-Authoritative Game & Match Engine (Runs on Room Host over Pure Echo/Relay Server)
+// Migrated 1:1 from server-side match/mode rules so WebsocketServer stays 100% game-agnostic.
+(() => {
+  'use strict';
+
+  const SYNC_INTERVAL_MS = 50; // 20Hz authoritative host snapshot & simulation tick
+  const MIN_PLAYERS_TO_START = 2;
+  const WAIT_COUNTDOWN_MS = 5000;
+  const VOTING_DURATION_MS = 10000;
+  const VOTING_FAST_FINISH_MS = 1500;
+  const ROULETTE_DURATION_MS = 4500;
+  const COUNTDOWN_DURATION_MS = 3400;
+  const MATCH_DURATION_MS = 150000;
+  const SURVIVAL_DURATION_MS = 240000;
+  const COLOR_PAINT_DURATION_MS = 90000;
+  const ENDED_RESET_DURATION_MS = 5000;
+
+  const EAT_RESPAWN_DURATION_MS = 3000;
+  const RESPAWN_SHIELD_DURATION_MS = 3500;
+
+  const TARGET_COLORS = ['Red', 'Green', 'Blue', 'Cyan', 'Magenta', 'Yellow'];
+
+  const SURVIVAL_GRID_COLS = 5;
+  const SURVIVAL_GRID_ROWS = 5;
+  const SURVIVAL_TILE_SIZE = 10.0;
+  const SURVIVAL_TILE_GAP = 0.35;
+  const SURVIVAL_FLOOR_Y = 0.0;
+  const SURVIVAL_GONE_MS = 3000;
+  const SURVIVAL_SCALES = [2.0, 3.1, 4.2, 5.3, 6.4];
+  const SURVIVAL_JELLIES_PER_LEVEL = 2;
+  const SURVIVAL_JELLY_PALETTE = [
+    [248, 113, 113],
+    [96, 165, 250],
+    [52, 211, 153],
+    [251, 191, 36],
+    [192, 132, 252],
+    [45, 212, 191],
+  ];
+
+  const PAINT_PLAYER_PALETTE = [
+    [239, 68, 68],   // Red
+    [59, 130, 246],  // Blue
+    [16, 185, 129],  // Emerald
+    [250, 204, 21],  // Yellow
+    [168, 85, 247],  // Purple
+    [6, 182, 212],   // Cyan
+    [249, 115, 22],  // Orange
+    [236, 72, 153],  // Pink
+    [132, 204, 22],  // Lime
+    [99, 102, 241],  // Indigo
+    [251, 113, 133], // Coral
+    [20, 184, 166],  // Teal
+  ];
+
+  const GAME_MODES = [
+    {
+      id: 'classic',
+      index: 1,
+      name: '모드 1 · 클래식 젤리팡',
+      shortName: '클래식',
+      description: '젤리를 먹어 목표 색과 크기를 맞추고 저울 위에서 가장 먼저 클리어하세요!',
+      icon: '🧸',
+      accentColor: '#ff9a3c',
+    },
+    {
+      id: 'eat_battle',
+      index: 2,
+      name: '모드 2 · 젤리곰 잡아먹기',
+      shortName: '잡아먹기 배틀',
+      description: '젤리들을 먹어 몸집을 키우고 나보다 작은 다른 플레이어를 잡아먹으세요!',
+      icon: '⚔️',
+      accentColor: '#f43f5e',
+    },
+    {
+      id: 'survival',
+      index: 3,
+      name: '모드 3 · 비스킷 서바이벌',
+      shortName: '비스킷 서바이벌',
+      description: '사라지는 비스킷 발판 위에서 살아남으세요! Lv.1 낙하 시 즉시 탈락, 최후의 1인이 우승합니다.',
+      icon: '🍪',
+      accentColor: '#f59e0b',
+    },
+    {
+      id: 'color_paint',
+      index: 4,
+      name: '모드 4 · 젤리 색채우기',
+      shortName: '젤리 색채우기',
+      description: '맵의 흰색 곰돌이 젤리에 닿아 내 고유 색으로 칠하세요! 시간 종료 시 가장 많이 칠한 플레이어가 우승합니다.',
+      icon: '🎨',
+      accentColor: '#a855f7',
+    },
+  ];
+
+  function clamp(v, min, max) {
+    return v < min ? min : (v > max ? max : v);
+  }
+
+  function round2(v) {
+    return Math.round(v * 100) / 100;
+  }
+
+  function findMode(modeId) {
+    return GAME_MODES.find((m) => m.id === modeId) || null;
+  }
+
+  function requiredMajority(gamePlayerCount) {
+    return gamePlayerCount < 2 ? 2 : Math.floor(gamePlayerCount / 2) + 1;
+  }
+
+  function randomTargetColor() {
+    return TARGET_COLORS[Math.floor(Math.random() * TARGET_COLORS.length)];
+  }
+
+  function randomTargetScaleLevel() {
+    return Math.random() < 0.5 ? 4 : 5;
+  }
+
+  function shuffleInPlace(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  function computeSurvivalPattern(cycle) {
+    if (cycle < 2) return { speedTier: 0, safeMs: 5000, blinkMs: 1600, dropCount: 6 };
+    if (cycle < 4) return { speedTier: 1, safeMs: 3800, blinkMs: 1350, dropCount: 8 };
+    if (cycle < 6) return { speedTier: 2, safeMs: 2800, blinkMs: 1100, dropCount: 10 };
+    if (cycle < 8) return { speedTier: 3, safeMs: 2000, blinkMs: 900, dropCount: 12 };
+    return { speedTier: 4, safeMs: 1400, blinkMs: 750, dropCount: 14 };
+  }
+
+  // ============================================================================
+  // Shared NavMesh & Map Spawn Cache (loaded once from /content/play.json)
+  // ============================================================================
+  const NAV_CELL_SIZE = 8.0;
+  const navCache = {
+    loaded: false,
+    loadingPromise: null,
+    navTris: [],
+    navGrid: new Map(), // "cx,cz" -> NavTri[]
+    spawns: [], // Array<{ x, y, z }>
+  };
+
+  function trySampleNavMesh(x, z, refY, maxStepY) {
+    if (!navCache.loaded || navCache.navTris.length === 0) return null;
+    const cx = Math.floor(x / NAV_CELL_SIZE);
+    const cz = Math.floor(z / NAV_CELL_SIZE);
+    const bucket = navCache.navGrid.get(`${cx},${cz}`);
+    if (!bucket || bucket.length === 0) return null;
+
+    let bestY = null;
+    let bestDy = Infinity;
+
+    for (let i = 0; i < bucket.length; i++) {
+      const t = bucket[i];
+      const v0x = t.cx - t.ax;
+      const v0z = t.cz - t.az;
+      const v1x = t.bx - t.ax;
+      const v1z = t.bz - t.az;
+      const v2x = x - t.ax;
+      const v2z = z - t.az;
+
+      const dot00 = v0x * v0x + v0z * v0z;
+      const dot01 = v0x * v1x + v0z * v1z;
+      const dot02 = v0x * v2x + v0z * v2z;
+      const dot11 = v1x * v1x + v1z * v1z;
+      const dot12 = v1x * v2x + v1z * v2z;
+
+      const denom = dot00 * dot11 - dot01 * dot01;
+      if (Math.abs(denom) < 1e-6) continue;
+
+      const inv = 1.0 / denom;
+      const u = (dot11 * dot02 - dot01 * dot12) * inv;
+      const v = (dot00 * dot12 - dot01 * dot02) * inv;
+      if (u >= -0.01 && v >= -0.01 && (u + v) <= 1.01) {
+        const y = (1 - u - v) * t.ay + v * t.by + u * t.cy;
+        const dy = Math.abs(y - refY);
+        if (dy <= maxStepY && dy < bestDy) {
+          bestDy = dy;
+          bestY = y;
+        }
+      }
+    }
+
+    return bestY;
+  }
+
+  function ensurePlayMapLoaded() {
+    if (navCache.loaded) return Promise.resolve();
+    if (navCache.loadingPromise) return navCache.loadingPromise;
+
+    navCache.loadingPromise = (async () => {
+      try {
+        const res = await fetch('/content/play.json');
+        if (!res.ok) throw new Error('play.json fetch failed');
+        const play = await res.json();
+
+        const nav = play?.map?.navigation;
+        const verts = [];
+        if (nav && Array.isArray(nav.vertices) && Array.isArray(nav.indices)) {
+          for (const v of nav.vertices) {
+            if (Array.isArray(v) && v.length >= 3) {
+              verts.push([v[0], v[1], -v[2]]); // Unity -> WebGL Z flip
+            } else if (v && typeof v.x === 'number') {
+              verts.push([v.x, v.y, -v.z]);
+            }
+          }
+
+          const idx = nav.indices;
+          for (let i = 0; i + 2 < idx.length; i += 3) {
+            const a = verts[idx[i]];
+            const b = verts[idx[i + 1]];
+            const c = verts[idx[i + 2]];
+            if (!a || !b || !c) continue;
+            const tri = {
+              ax: a[0], ay: a[1], az: a[2],
+              bx: b[0], by: b[1], bz: b[2],
+              cx: c[0], cy: c[1], cz: c[2],
+              centerX: (a[0] + b[0] + c[0]) / 3,
+              centerY: (a[1] + b[1] + c[1]) / 3,
+              centerZ: (a[2] + b[2] + c[2]) / 3,
+            };
+            navCache.navTris.push(tri);
+
+            const minCx = Math.floor(Math.min(tri.ax, tri.bx, tri.cx) / NAV_CELL_SIZE);
+            const maxCx = Math.floor(Math.max(tri.ax, tri.bx, tri.cx) / NAV_CELL_SIZE);
+            const minCz = Math.floor(Math.min(tri.az, tri.bz, tri.cz) / NAV_CELL_SIZE);
+            const maxCz = Math.floor(Math.max(tri.az, tri.bz, tri.cz) / NAV_CELL_SIZE);
+            for (let gx = minCx; gx <= maxCx; gx++) {
+              for (let gz = minCz; gz <= maxCz; gz++) {
+                const key = `${gx},${gz}`;
+                let bucket = navCache.navGrid.get(key);
+                if (!bucket) {
+                  bucket = [];
+                  navCache.navGrid.set(key, bucket);
+                }
+                bucket.push(tri);
+              }
+            }
+          }
+        }
+
+        navCache.loaded = true;
+
+        const spawns = [];
+        const jellies = Array.isArray(play?.jellies) ? play.jellies : [];
+        for (const j of jellies) {
+          const p = j?.position;
+          if (!p) continue;
+          const x = Array.isArray(p) ? p[0] : p.x;
+          const rawY = Array.isArray(p) ? p[1] : p.y;
+          const z = Array.isArray(p) ? -p[2] : -p.z;
+          const isLowerGround = rawY >= -31.5 && rawY <= -27.0;
+          const isUpperPlaza = rawY >= -9.5 && rawY <= -5.0;
+          if (!isLowerGround && !isUpperPlaza) continue;
+          const navY = trySampleNavMesh(x, z, rawY - 1.35, 3.5);
+          if (navY !== null) {
+            spawns.push({ x, y: navY, z });
+          }
+        }
+
+        if (spawns.length < 44 && navCache.navTris.length > 0) {
+          const step = Math.max(1, Math.floor(navCache.navTris.length / 260));
+          for (let i = 0; i < navCache.navTris.length && spawns.length < 44; i += step) {
+            const t = navCache.navTris[i];
+            const isLower = t.centerY >= -31.5 && t.centerY <= -27.0;
+            const isUpper = t.centerY >= -9.5 && t.centerY <= -5.5;
+            if (!isLower && !isUpper) continue;
+
+            let tooClose = false;
+            for (const s of spawns) {
+              const dx = s.x - t.centerX;
+              const dz = s.z - t.centerZ;
+              if (dx * dx + dz * dz < 81.0) {
+                tooClose = true;
+                break;
+              }
+            }
+            if (!tooClose) {
+              spawns.push({ x: t.centerX, y: t.centerY, z: t.centerZ });
+            }
+          }
+        }
+
+        if (spawns.length === 0) {
+          for (let gx = -3; gx <= 3; gx++) {
+            for (let gz = -3; gz <= 3; gz++) {
+              spawns.push({ x: -104.8 + gx * 8, y: -18.4, z: -52.7 + gz * 8 });
+            }
+          }
+        }
+
+        navCache.spawns = spawns;
+      } catch (_) {
+        navCache.loaded = true;
+        if (navCache.spawns.length === 0) {
+          for (let gx = -3; gx <= 3; gx++) {
+            for (let gz = -3; gz <= 3; gz++) {
+              navCache.spawns.push({ x: -104.8 + gx * 8, y: -18.4, z: -52.7 + gz * 8 });
+            }
+          }
+        }
+      }
+    })();
+
+    return navCache.loadingPromise;
+  }
+
+  function pickNearbyNavTarget(curX, curY, curZ, homeX, homeZ) {
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const distHome = Math.hypot(curX - homeX, curZ - homeZ);
+      let tx, tz;
+      if (distHome > 22.0) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 3.0 + Math.random() * 8.0;
+        tx = homeX + Math.cos(ang) * r;
+        tz = homeZ + Math.sin(ang) * r;
+      } else {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 4.5 + Math.random() * 11.0;
+        tx = curX + Math.cos(ang) * r;
+        tz = curZ + Math.sin(ang) * r;
+      }
+      const ty = trySampleNavMesh(tx, tz, curY, 4.0);
+      if (ty !== null) return { x: tx, z: tz };
+    }
+    return { x: homeX, z: homeZ };
+  }
+
+  // ============================================================================
+  // Host Engine Class
+  // ============================================================================
+  class JellyHostEngine {
+    constructor(options) {
+      this.nowFn = options.now || (() => Date.now());
+      this.sendRelay = options.sendRelay;
+      this.onLocalMessage = options.onLocalMessage;
+      this.sendRoomMeta = options.sendRoomMeta;
+
+      this.active = false;
+      this.tickTimer = null;
+      this.myId = null;
+      this.roomId = '';
+      this.roomLabel = '';
+      this.lastMetaJson = '';
+
+      this.players = new Map(); // id -> playerRecord
+      this.room = this._createFreshRoomState();
+
+      void ensurePlayMapLoaded();
+    }
+
+    static get MODES() {
+      return GAME_MODES;
+    }
+
+    _now() {
+      return Math.round(this.nowFn());
+    }
+
+    _createFreshRoomState() {
+      return {
+        phase: 'waiting', // waiting | voting | roulette | countdown | playing | ended
+        phaseEndsAtMs: null,
+        matchStartedAtMs: null,
+        matchEndsAtMs: null,
+        selectedModeId: null,
+        readyPlayers: new Set(),
+        votes: new Map(), // playerId -> modeId
+        rouletteTickets: [],
+        winningTicketIndex: null,
+        targetColor: randomTargetColor(),
+        targetScaleLevel: randomTargetScaleLevel(),
+        clearedCount: 0,
+        winnerId: null,
+        winnerName: null,
+        survival: null,
+        colorPaint: null,
+      };
+    }
+
+    _createPlayerRecord(id, name) {
+      return {
+        id,
+        name: name || `젤리-${String(id).slice(0, 4)}`,
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        scale: 2.0,
+        scaleLevel: 1,
+        r: 255,
+        g: 255,
+        b: 255,
+        anim: 'idle',
+        score: 0,
+        cleared: false,
+        clearRank: 0,
+        kills: 0,
+        deaths: 0,
+        eatenUntilMs: 0,
+        shieldUntilMs: 0,
+        votedModeId: null,
+        isReady: false,
+        alive: true,
+        survivalJelliesEaten: 0,
+        lastFallHandledAtMs: 0,
+        paintCount: 0,
+        assignedR: null,
+        assignedG: null,
+        assignedB: null,
+      };
+    }
+
+    // --------------------------------------------------------------------------
+    // Lifecycle: Start Fresh / Take Over (Host Migration) / Stop
+    // --------------------------------------------------------------------------
+    startFresh({ roomId, roomLabel, myId, peers }) {
+      this.stop();
+      this.active = true;
+      this.myId = myId;
+      this.roomId = roomId;
+      this.roomLabel = roomLabel || `#${roomId} 무대`;
+      this.lastMetaJson = '';
+      this.players.clear();
+      this.room = this._createFreshRoomState();
+
+      for (const peer of peers || []) {
+        if (peer.clientType === 'game') {
+          this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname));
+        }
+      }
+
+      this._syncRoomMeta(true);
+      this._emitToOne(myId, this._buildWelcomePayload(myId));
+      this._startTickLoop();
+    }
+
+    takeOver({ roomId, roomLabel, myId, peers, cachedState, departedHostId }) {
+      this.stop();
+      this.active = true;
+      this.myId = myId;
+      this.roomId = roomId;
+      this.roomLabel = roomLabel || `#${roomId} 무대`;
+      this.lastMetaJson = '';
+      this.players.clear();
+
+      const nowMs = this._now();
+      const cs = cachedState || {};
+      this.room = this._createFreshRoomState();
+      this.room.phase = cs.phase || 'waiting';
+      this.room.phaseEndsAtMs = typeof cs.phaseEndsAtMs === 'number' ? cs.phaseEndsAtMs : null;
+      this.room.matchStartedAtMs = typeof cs.matchStartedAtMs === 'number' ? cs.matchStartedAtMs : null;
+      this.room.matchEndsAtMs = typeof cs.matchEndsAtMs === 'number' ? cs.matchEndsAtMs : null;
+      this.room.selectedModeId = cs.selectedModeId || null;
+      this.room.targetColor = cs.targetColor || this.room.targetColor;
+      this.room.targetScaleLevel = cs.targetScaleLevel || this.room.targetScaleLevel;
+      this.room.rouletteTickets = Array.isArray(cs.rouletteTickets) ? cs.rouletteTickets.slice() : [];
+      this.room.winningTicketIndex = typeof cs.winningTicketIndex === 'number' ? cs.winningTicketIndex : null;
+      this.room.winnerName = cs.winnerName || null;
+
+      const cachedById = new Map();
+      for (const cp of Array.isArray(cs.players) ? cs.players : []) {
+        cachedById.set(cp.id, cp);
+      }
+
+      const activeGamePeers = (peers || []).filter((p) => p.clientType === 'game');
+      for (const peer of activeGamePeers) {
+        const rec = this._createPlayerRecord(peer.id, peer.nickname);
+        const cp = cachedById.get(peer.id);
+        if (cp) {
+          rec.x = cp.x || 0;
+          rec.y = cp.y || 0;
+          rec.z = cp.z || 0;
+          rec.yaw = cp.yaw || 0;
+          rec.scale = cp.scale || 2.0;
+          rec.scaleLevel = cp.scaleLevel || 1;
+          rec.r = typeof cp.r === 'number' ? cp.r : 255;
+          rec.g = typeof cp.g === 'number' ? cp.g : 255;
+          rec.b = typeof cp.b === 'number' ? cp.b : 255;
+          rec.anim = cp.anim || 'idle';
+          rec.score = cp.score || 0;
+          rec.cleared = !!cp.cleared;
+          rec.clearRank = cp.clearRank || 0;
+          rec.kills = cp.kills || 0;
+          rec.deaths = cp.deaths || 0;
+          rec.eatenUntilMs = cp.eatenUntilMs || 0;
+          rec.shieldUntilMs = cp.shieldUntilMs || 0;
+          rec.votedModeId = cp.votedModeId || null;
+          rec.isReady = !!cp.isReady;
+          rec.alive = cp.alive !== false;
+          rec.survivalJelliesEaten = cp.survivalProgress || 0;
+          rec.paintCount = cp.paintCount || 0;
+          rec.assignedR = typeof cp.assignedR === 'number' ? cp.assignedR : null;
+          rec.assignedG = typeof cp.assignedG === 'number' ? cp.assignedG : null;
+          rec.assignedB = typeof cp.assignedB === 'number' ? cp.assignedB : null;
+          if (rec.clearRank > this.room.clearedCount) this.room.clearedCount = rec.clearRank;
+        }
+        if (rec.isReady) this.room.readyPlayers.add(rec.id);
+        if (rec.votedModeId) this.room.votes.set(rec.id, rec.votedModeId);
+        this.players.set(rec.id, rec);
+      }
+
+      // Reconstruct Mode 3 survival state from cached snapshot
+      if (this.room.phase === 'playing' && this.room.selectedModeId === 'survival' && cs.survival) {
+        const sv = cs.survival;
+        const cycle = sv.cycle || 0;
+        const pat = computeSurvivalPattern(cycle);
+        const tiles = (Array.isArray(sv.tiles) ? sv.tiles : []).map((t) => ({
+          id: t.id,
+          col: t.col,
+          row: t.row,
+          x: t.x,
+          z: t.z,
+          state: t.state || 'normal',
+          stateChangedAtMs: t.stateChangedAtMs || nowMs,
+          stateEndsAtMs: t.stateEndsAtMs || 0,
+        }));
+        const jellies = (Array.isArray(sv.jellies) ? sv.jellies : []).map((j) => ({
+          id: j.id,
+          tileId: j.tileId,
+          x: j.x,
+          y: j.y,
+          z: j.z,
+          r: j.r,
+          g: j.g,
+          b: j.b,
+          falling: !!j.falling,
+          fallenAtMs: j.fallenAtMs || 0,
+        }));
+        const waveInProgress = tiles.some((t) => t.state !== 'normal');
+        this.room.survival = {
+          cycle,
+          speedTier: pat.speedTier,
+          safeIntervalMs: pat.safeMs,
+          blinkDurationMs: pat.blinkMs,
+          nextWaveAtMs: waveInProgress ? nowMs + pat.safeMs : nowMs + 2000,
+          waveInProgress,
+          tiles,
+          jellies,
+        };
+      }
+
+      // Reconstruct Mode 4 color_paint state from cached snapshot
+      if (this.room.phase === 'playing' && this.room.selectedModeId === 'color_paint' && cs.colorPaint) {
+        const cp = cs.colorPaint;
+        const jellies = (Array.isArray(cp.jellies) ? cp.jellies : []).map((j, idx) => {
+          const hasAi = (idx % 2 === 0) || (idx % 5 === 1);
+          return {
+            id: j.id,
+            ownerId: j.ownerId || null,
+            x: j.x,
+            y: j.y,
+            z: j.z,
+            homeX: j.x,
+            homeZ: j.z,
+            targetX: j.x,
+            targetZ: j.z,
+            yaw: j.yaw || 0,
+            speed: 3.4 + Math.random() * 2.2,
+            hasAi,
+            walking: !!j.walking,
+            waitUntilMs: nowMs + 200 + Math.floor(Math.random() * 1200),
+            r: j.r,
+            g: j.g,
+            b: j.b,
+          };
+        });
+        this.room.colorPaint = { jellies };
+      }
+
+      // Evaluate departure rollback caused by the previous host leaving
+      if (departedHostId) {
+        const prevHostCache = cachedById.get(departedHostId);
+        const wasReady = !!(prevHostCache && prevHostCache.isReady);
+        const hadVoted = !!(prevHostCache && prevHostCache.votedModeId);
+        this._evaluateDepartureRollback(departedHostId, prevHostCache?.name || '이전 방장', wasReady, hadVoted, nowMs);
+      }
+
+      this._syncRoomMeta(true);
+      this._emitToAll(this._buildPhasePayload(nowMs, null));
+      this._emitToAll(this._buildSnapshotPayload(nowMs), { dropIfBusy: true });
+      this._startTickLoop();
+    }
+
+    stop() {
+      this.active = false;
+      if (this.tickTimer) {
+        clearInterval(this.tickTimer);
+        this.tickTimer = null;
+      }
+      this.players.clear();
+      this.lastMetaJson = '';
+    }
+
+    _startTickLoop() {
+      if (this.tickTimer) clearInterval(this.tickTimer);
+      this.tickTimer = setInterval(() => {
+        if (!this.active) return;
+        this._tick();
+      }, SYNC_INTERVAL_MS);
+    }
+
+    // --------------------------------------------------------------------------
+    // Relay Emission Helpers
+    // --------------------------------------------------------------------------
+    _emitToAll(payload, opts = {}) {
+      if (!this.active) return;
+      if (this.onLocalMessage) this.onLocalMessage(payload);
+      if (this.sendRelay) {
+        this.sendRelay('others', payload, {
+          includeChat: !!opts.includeChat,
+          dropIfBusy: !!opts.dropIfBusy,
+        });
+      }
+    }
+
+    _emitToOthers(payload, opts = {}) {
+      if (!this.active || !this.sendRelay) return;
+      this.sendRelay('others', payload, {
+        includeChat: !!opts.includeChat,
+        dropIfBusy: !!opts.dropIfBusy,
+      });
+    }
+
+    _emitToOne(targetId, payload) {
+      if (!this.active) return;
+      if (targetId === this.myId) {
+        if (this.onLocalMessage) this.onLocalMessage(payload);
+      } else if (this.sendRelay) {
+        this.sendRelay(targetId, payload, { includeChat: false, dropIfBusy: false });
+      }
+    }
+
+    _syncRoomMeta(force = false) {
+      if (!this.active || !this.sendRoomMeta) return;
+      const mode = findMode(this.room.selectedModeId);
+      const locked = this.room.phase !== 'waiting';
+      const meta = {
+        phase: this.room.phase,
+        selectedModeId: this.room.selectedModeId,
+        selectedModeName: mode ? mode.shortName : null,
+      };
+      const serialized = JSON.stringify({ locked, meta });
+      if (!force && serialized === this.lastMetaJson) return;
+      this.lastMetaJson = serialized;
+      this.sendRoomMeta(locked, meta);
+    }
+
+    // --------------------------------------------------------------------------
+    // Peer Join / Leave Events from Pure Echo Server
+    // --------------------------------------------------------------------------
+    onPeerJoined(peer) {
+      if (!this.active || !peer || peer.clientType !== 'game') return;
+      const nowMs = this._now();
+
+      if (!this.players.has(peer.id)) {
+        this.players.set(peer.id, this._createPlayerRecord(peer.id, peer.nickname));
+      }
+
+      // If waiting countdown is running and new join breaks majority, cancel countdown
+      if (this.room.phase === 'waiting' && this.room.phaseEndsAtMs !== null) {
+        const req = requiredMajority(this.players.size);
+        if (this.room.readyPlayers.size < req) {
+          this.room.phaseEndsAtMs = null;
+          this._emitToAll(
+            this._buildPhasePayload(nowMs, `⏸️ 새 플레이어 입장(${this.players.size}명)으로 과반수(${req}명)가 미달되어 카운트다운이 취소되었습니다.`)
+          );
+        }
+      }
+
+      // Send full state sync to the newly joined peer
+      this._emitToOne(peer.id, this._buildWelcomePayload(peer.id));
+    }
+
+    onPeerLeft(peerId, peerName, clientType) {
+      if (!this.active || clientType !== 'game') return;
+      const nowMs = this._now();
+      const leaving = this.players.get(peerId);
+      const wasReady = !!(leaving && (leaving.isReady || this.room.readyPlayers.has(peerId)));
+      const hadVoted = !!(leaving && (leaving.votedModeId || this.room.votes.has(peerId)));
+      const displayName = leaving?.name || peerName || '플레이어';
+
+      this.players.delete(peerId);
+      this.room.readyPlayers.delete(peerId);
+      this.room.votes.delete(peerId);
+
+      this._emitToAll({
+        type: 'player_left',
+        playerId: peerId,
+        serverTimeMs: nowMs,
+        content: `👋 ${displayName} 님이 퇴장했습니다.`,
+      });
+
+      this._evaluateDepartureRollback(peerId, displayName, wasReady, hadVoted, nowMs);
+      this._syncRoomMeta();
+    }
+
+    _evaluateDepartureRollback(_departedId, departedName, wasReady, hadVoted, nowMs) {
+      const remaining = this.players.size;
+      if (remaining === 0) {
+        this._resetRoomToWaiting();
+        return;
+      }
+
+      if (this.room.phase === 'waiting') {
+        const req = requiredMajority(remaining);
+        if (this.room.phaseEndsAtMs !== null) {
+          if (remaining < MIN_PLAYERS_TO_START || wasReady || this.room.readyPlayers.size < req) {
+            this.room.phaseEndsAtMs = null;
+            this.room.readyPlayers.clear();
+            for (const p of this.players.values()) p.isReady = false;
+            this._emitToAll(
+              this._buildPhasePayload(nowMs, `↩️ ${departedName} 님이 퇴장하여 시작 준비 단계로 되돌아갔습니다.`)
+            );
+          }
+        } else {
+          if (remaining < MIN_PLAYERS_TO_START) {
+            this.room.readyPlayers.clear();
+            for (const p of this.players.values()) p.isReady = false;
+          }
+          if (wasReady || remaining < MIN_PLAYERS_TO_START) {
+            this._emitToAll(this._buildReadyPayload(nowMs, null));
+          }
+        }
+      } else if (this.room.phase === 'voting' || this.room.phase === 'roulette' || this.room.phase === 'countdown') {
+        if (remaining < MIN_PLAYERS_TO_START || wasReady || hadVoted) {
+          this._resetRoomToWaiting();
+          this._emitToAll(
+            this._buildPhasePayload(nowMs, `↩️ 진행 도중 ${departedName} 님이 퇴장하여 시작 준비 단계로 되돌아갔습니다.`)
+          );
+        }
+      } else if (this.room.phase === 'playing' && this.room.selectedModeId === 'survival') {
+        const survivors = Array.from(this.players.values()).filter((p) => p.alive);
+        if (survivors.length <= 1) {
+          const winner = survivors[0] || null;
+          this.room.phase = 'ended';
+          this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+          this.room.winnerId = winner ? winner.id : null;
+          this.room.winnerName = winner ? winner.name : null;
+          this._emitToAll(
+            this._buildPhasePayload(
+              nowMs,
+              winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 모든 플레이어가 퇴장하여 라운드가 종료되었습니다!'
+            ),
+            { includeChat: true }
+          );
+        }
+      }
+    }
+
+    // --------------------------------------------------------------------------
+    // Incoming Client Messages Relayed to Host
+    // --------------------------------------------------------------------------
+    handleClientMessage(senderId, senderName, payload) {
+      if (!this.active || !payload || typeof payload.type !== 'string') return;
+      const nowMs = this._now();
+
+      if (!this.players.has(senderId)) {
+        this.players.set(senderId, this._createPlayerRecord(senderId, senderName));
+      }
+      const p = this.players.get(senderId);
+      if (senderName && !p.name) p.name = senderName;
+
+      switch (payload.type) {
+        case 'request_sync':
+          this._emitToOne(senderId, this._buildWelcomePayload(senderId));
+          break;
+
+        case 'state':
+          this._handleState(p, payload, nowMs);
+          break;
+
+        case 'ready_vote':
+          this._handleReadyVote(p, payload.ready !== false, nowMs);
+          break;
+
+        case 'vote_mode':
+          this._handleVoteMode(p, payload.modeId, nowMs);
+          break;
+
+        case 'jelly_eat':
+          this._handleJellyEat(senderId, payload, nowMs);
+          break;
+
+        case 'cleared':
+          this._handleCleared(p, payload, nowMs);
+          break;
+
+        case 'restart':
+          this._handleRestart(p, nowMs);
+          break;
+
+        case 'survival_fall':
+          this._handleSurvivalFall(p, nowMs);
+          break;
+
+        case 'survival_eat_jelly':
+          this._handleSurvivalEatJelly(p, payload.jellyId, nowMs);
+          break;
+      }
+    }
+
+    _handleState(p, payload, nowMs) {
+      if (this.room.phase === 'playing' && this.room.selectedModeId === 'eat_battle' && p.eatenUntilMs > nowMs) {
+        return;
+      }
+
+      const isSurvivalPlaying = this.room.phase === 'playing' && this.room.selectedModeId === 'survival';
+      const isColorPaintPlaying = this.room.phase === 'playing' && this.room.selectedModeId === 'color_paint';
+
+      if (isSurvivalPlaying && !p.alive) return;
+
+      const anim = (payload.anim === 'idle' || payload.anim === 'move' || payload.anim === 'jump' || payload.anim === 'fail')
+        ? payload.anim
+        : 'idle';
+
+      if (isSurvivalPlaying) {
+        const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+        if (sinceStart < 2500 && Number(payload.y) < -14) return;
+        p.x = clamp(Number(payload.x) || 0, -500, 500);
+        p.y = clamp(Number(payload.y) || 0, -120, 200);
+        p.z = clamp(Number(payload.z) || 0, -500, 500);
+        p.yaw = Number(payload.yaw) || 0;
+        p.anim = anim;
+        p.r = clamp(Math.round(Number(payload.r) || 255), 0, 255);
+        p.g = clamp(Math.round(Number(payload.g) || 255), 0, 255);
+        p.b = clamp(Math.round(Number(payload.b) || 255), 0, 255);
+        return;
+      }
+
+      if (isColorPaintPlaying) {
+        p.x = clamp(Number(payload.x) || 0, -500, 500);
+        p.y = clamp(Number(payload.y) || 0, -120, 200);
+        p.z = clamp(Number(payload.z) || 0, -500, 500);
+        p.yaw = Number(payload.yaw) || 0;
+        p.anim = anim;
+        p.scale = 2.0;
+        p.scaleLevel = 1;
+        if (p.assignedR !== null && p.assignedG !== null && p.assignedB !== null) {
+          p.r = p.assignedR;
+          p.g = p.assignedG;
+          p.b = p.assignedB;
+        }
+        p.score = p.paintCount * 100;
+        return;
+      }
+
+      p.x = clamp(Number(payload.x) || 0, -500, 500);
+      p.y = clamp(Number(payload.y) || 0, -120, 200);
+      p.z = clamp(Number(payload.z) || 0, -500, 500);
+      p.yaw = Number(payload.yaw) || 0;
+      p.anim = anim;
+      p.scale = clamp(Number(payload.scale) || 2.0, 1, 30);
+      p.scaleLevel = clamp(Math.round(Number(payload.scaleLevel) || 1), 1, 5);
+      p.r = clamp(Math.round(Number(payload.r) || 255), 0, 255);
+      p.g = clamp(Math.round(Number(payload.g) || 255), 0, 255);
+      p.b = clamp(Math.round(Number(payload.b) || 255), 0, 255);
+      p.score = Math.max(p.kills * 500, Math.max(0, Math.round(Number(payload.score) || 0)));
+    }
+
+    _handleReadyVote(p, ready, nowMs) {
+      if (this.room.phase !== 'waiting') {
+        this._emitToOne(p.id, { type: 'error', serverTimeMs: nowMs, content: '대기실 상태에서만 시작 준비를 누를 수 있습니다.' });
+        return;
+      }
+      if (this.players.size < MIN_PLAYERS_TO_START) {
+        this._emitToOne(p.id, { type: 'error', serverTimeMs: nowMs, content: '최소 2명 이상 모여야 시작할 수 있습니다.' });
+        return;
+      }
+
+      if (ready) {
+        this.room.readyPlayers.add(p.id);
+        p.isReady = true;
+      } else {
+        this.room.readyPlayers.delete(p.id);
+        p.isReady = false;
+      }
+
+      const req = requiredMajority(this.players.size);
+      let notice = null;
+      if (this.room.readyPlayers.size >= req) {
+        if (this.room.phaseEndsAtMs === null) {
+          this.room.phaseEndsAtMs = nowMs + WAIT_COUNTDOWN_MS;
+          notice = `🔥 과반수(${this.room.readyPlayers.size}/${this.players.size}명)가 동의했습니다! 5초 후 모드 투표를 시작합니다!`;
+        }
+      } else if (this.room.phaseEndsAtMs !== null) {
+        this.room.phaseEndsAtMs = null;
+        notice = '⏸️ 과반수 동의가 취소되어 시작 카운트다운이 중단되었습니다.';
+      }
+
+      this._emitToAll(this._buildReadyPayload(nowMs, notice));
+    }
+
+    _handleVoteMode(p, modeId, nowMs) {
+      if (this.room.phase !== 'voting') {
+        this._emitToOne(p.id, { type: 'error', serverTimeMs: nowMs, content: '현재는 모드 투표 단계가 아닙니다.' });
+        return;
+      }
+      const mode = findMode(modeId);
+      if (!mode) {
+        this._emitToOne(p.id, { type: 'error', serverTimeMs: nowMs, content: '지원하지 않는 게임 모드입니다.' });
+        return;
+      }
+
+      this.room.votes.set(p.id, mode.id);
+      p.votedModeId = mode.id;
+
+      // Fast finish if every player in the room has voted
+      if (this.players.size > 0 && this.room.votes.size >= this.players.size && this.room.phaseEndsAtMs !== null) {
+        const fastEnd = nowMs + VOTING_FAST_FINISH_MS;
+        if (this.room.phaseEndsAtMs > fastEnd) {
+          this.room.phaseEndsAtMs = fastEnd;
+        }
+      }
+
+      const counts = this._buildVoteCounts();
+      const playerVotes = {};
+      for (const [uid, mid] of this.room.votes.entries()) playerVotes[uid] = mid;
+
+      this._emitToAll({
+        type: 'vote_update',
+        serverTimeMs: nowMs,
+        phase: this.room.phase,
+        phaseEndsAtMs: this.room.phaseEndsAtMs,
+        votes: counts,
+        playerVotes,
+        content: `🗳️ ${p.name} 님이 [${mode.shortName}]에 투표했습니다.`,
+      });
+    }
+
+    _handleJellyEat(senderId, payload, nowMs) {
+      const msg = {
+        type: 'jelly_eaten',
+        serverTimeMs: nowMs,
+        playerId: senderId,
+        x: round2(Number(payload.x) || 0),
+        y: round2(Number(payload.y) || 0),
+        z: round2(Number(payload.z) || 0),
+      };
+      // Broadcast to everyone except the eater
+      if (senderId === this.myId) {
+        this._emitToOthers(msg);
+      } else {
+        if (this.onLocalMessage) this.onLocalMessage(msg);
+        for (const pid of this.players.keys()) {
+          if (pid !== senderId && pid !== this.myId) {
+            this._emitToOne(pid, msg);
+          }
+        }
+      }
+    }
+
+    _handleCleared(p, payload, nowMs) {
+      if (this.room.phase !== 'playing' || p.cleared) return;
+      this.room.clearedCount++;
+      p.cleared = true;
+      p.clearRank = this.room.clearedCount;
+      const stars = clamp(Math.round(Number(payload.stars) || 2), 1, 3);
+      const timeSec = Math.max(0, Math.round(Number(payload.clearTime) || 0));
+
+      this._emitToAll(
+        {
+          type: 'player_cleared',
+          serverTimeMs: nowMs,
+          playerId: p.id,
+          senderId: p.id,
+          sender: p.name,
+          room: this.roomId,
+          rank: p.clearRank,
+          stars,
+          content: `🏆 ${p.name} 님이 ${p.clearRank}등으로 클리어했습니다! (${timeSec}초)`,
+        },
+        { includeChat: true }
+      );
+    }
+
+    _handleRestart(p, nowMs) {
+      p.cleared = false;
+      p.clearRank = 0;
+      p.score = 0;
+      p.scale = 2.0;
+      p.scaleLevel = 1;
+      p.r = 255;
+      p.g = 255;
+      p.b = 255;
+
+      this._emitToOne(p.id, {
+        type: 'room_goal',
+        serverTimeMs: nowMs,
+        room: this.roomId,
+        serverLabel: this.roomLabel,
+        targetColor: this.room.targetColor,
+        targetScaleLevel: this.room.targetScaleLevel,
+      });
+    }
+
+    _handleSurvivalFall(p, nowMs) {
+      if (this.room.phase !== 'playing' || this.room.selectedModeId !== 'survival' || !this.room.survival) return;
+      if (!p.alive) return;
+      const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+      if (sinceStart < 2200) return;
+      if (nowMs - p.lastFallHandledAtMs < 1500) return;
+      p.lastFallHandledAtMs = nowMs;
+
+      const evts = this._applySurvivalFall(p, nowMs);
+      for (const e of evts) this._emitToAll(e);
+    }
+
+    _handleSurvivalEatJelly(p, jellyId, nowMs) {
+      if (!jellyId) return;
+      if (this.room.phase !== 'playing' || this.room.selectedModeId !== 'survival' || !this.room.survival) return;
+      if (!p.alive) return;
+
+      const evt = this._tryConsumeSurvivalJelly(p, jellyId, nowMs);
+      if (evt) this._emitToAll(evt);
+    }
+
+    // --------------------------------------------------------------------------
+    // 20Hz Authoritative Host Simulation Loop
+    // --------------------------------------------------------------------------
+    _tick() {
+      const nowMs = this._now();
+
+      if (this.players.size === 0) {
+        if (this.room.phase !== 'waiting' || this.room.phaseEndsAtMs !== null) {
+          this._resetRoomToWaiting();
+          this._syncRoomMeta();
+        }
+        return;
+      }
+
+      if (this.room.phase === 'waiting' && this.room.phaseEndsAtMs !== null) {
+        const req = requiredMajority(this.players.size);
+        if (this.players.size < MIN_PLAYERS_TO_START || this.room.readyPlayers.size < req) {
+          this.room.phaseEndsAtMs = null;
+          this._emitToAll(this._buildPhasePayload(nowMs, '⏸️ 인원/과반수 조건이 충족되지 않아 시작 카운트다운이 취소되었습니다.'));
+        } else if (nowMs >= this.room.phaseEndsAtMs) {
+          this._transitionToVoting(nowMs);
+          this._emitToAll(this._buildPhasePayload(nowMs, '🗳️ 게임 모드를 클릭해서 투표해 주세요!'));
+        }
+      } else if (this.room.phase === 'voting' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
+        this._transitionToRoulette(nowMs);
+        this._emitToAll(this._buildPhasePayload(nowMs, '🎰 투표권 중에서 게임 모드를 추첨합니다!'));
+      } else if (this.room.phase === 'roulette' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
+        this._transitionToCountdown(nowMs);
+        const mode = findMode(this.room.selectedModeId);
+        this._emitToAll(this._buildPhasePayload(nowMs, `⏱️ [${mode ? mode.name : this.room.selectedModeId}] 선택 완료! 곧 시작합니다!`));
+      } else if (this.room.phase === 'countdown' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
+        this._transitionToPlaying(nowMs);
+        const mode = findMode(this.room.selectedModeId);
+        this._emitToAll(this._buildPhasePayload(nowMs, `🚀 [${mode ? mode.name : this.room.selectedModeId}] 게임 시작!`), { includeChat: true });
+      } else if (this.room.phase === 'playing') {
+        if (this.room.selectedModeId === 'eat_battle' && this.players.size >= 2) {
+          const eatEvts = this._processEatBattleCollisions(nowMs);
+          for (const e of eatEvts) this._emitToAll(e, { includeChat: true });
+        } else if (this.room.selectedModeId === 'survival') {
+          const svEvts = this._processSurvivalTick(nowMs);
+          for (const e of svEvts) this._emitToAll(e);
+        } else if (this.room.selectedModeId === 'color_paint') {
+          const cpEvts = this._processColorPaintTick(nowMs);
+          for (const e of cpEvts) this._emitToAll(e);
+        }
+
+        // Check match time-up
+        if (this.room.phase === 'playing' && this.room.matchEndsAtMs !== null && nowMs >= this.room.matchEndsAtMs) {
+          this._finishMatchByTimeout(nowMs);
+        }
+      } else if (this.room.phase === 'ended' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
+        this._resetRoomToWaiting();
+        this._emitToAll(this._buildPhasePayload(nowMs, '🎪 대기실로 돌아왔습니다. 다음 라운드를 준비하세요!'));
+      }
+
+      this._syncRoomMeta();
+      this._emitToAll(this._buildSnapshotPayload(nowMs), { dropIfBusy: true });
+    }
+
+    // --------------------------------------------------------------------------
+    // Phase Transitions
+    // --------------------------------------------------------------------------
+    _resetRoomToWaiting() {
+      this.room.phase = 'waiting';
+      this.room.phaseEndsAtMs = null;
+      this.room.matchStartedAtMs = null;
+      this.room.matchEndsAtMs = null;
+      this.room.selectedModeId = null;
+      this.room.readyPlayers.clear();
+      this.room.votes.clear();
+      this.room.rouletteTickets = [];
+      this.room.winningTicketIndex = null;
+      this.room.targetColor = randomTargetColor();
+      this.room.targetScaleLevel = randomTargetScaleLevel();
+      this.room.clearedCount = 0;
+      this.room.winnerId = null;
+      this.room.winnerName = null;
+      this.room.survival = null;
+      this.room.colorPaint = null;
+
+      for (const p of this.players.values()) {
+        p.isReady = false;
+        p.votedModeId = null;
+        p.cleared = false;
+        p.clearRank = 0;
+        p.kills = 0;
+        p.deaths = 0;
+        p.eatenUntilMs = 0;
+        p.shieldUntilMs = 0;
+        p.alive = true;
+        p.survivalJelliesEaten = 0;
+        p.paintCount = 0;
+        p.assignedR = null;
+        p.assignedG = null;
+        p.assignedB = null;
+        p.score = 0;
+        p.scale = 2.0;
+        p.scaleLevel = 1;
+      }
+    }
+
+    _transitionToVoting(nowMs) {
+      this.room.phase = 'voting';
+      this.room.phaseEndsAtMs = nowMs + VOTING_DURATION_MS;
+      this.room.votes.clear();
+      this.room.rouletteTickets = [];
+      this.room.winningTicketIndex = null;
+      this.room.selectedModeId = null;
+      for (const p of this.players.values()) p.votedModeId = null;
+    }
+
+    _transitionToRoulette(nowMs) {
+      const tickets = [];
+      for (const p of this.players.values()) {
+        const mid = this.room.votes.get(p.id);
+        const mode = mid ? findMode(mid) : null;
+        if (mode) {
+          tickets.push({
+            playerId: p.id,
+            playerName: p.name,
+            modeId: mode.id,
+            modeName: mode.shortName,
+            icon: mode.icon,
+            accentColor: mode.accentColor,
+          });
+        }
+      }
+      if (tickets.length === 0) {
+        for (const mode of GAME_MODES) {
+          tickets.push({
+            playerId: 'system',
+            playerName: '기본 추첨',
+            modeId: mode.id,
+            modeName: mode.shortName,
+            icon: mode.icon,
+            accentColor: mode.accentColor,
+          });
+        }
+      }
+
+      const winIdx = Math.floor(Math.random() * tickets.length);
+      this.room.rouletteTickets = tickets;
+      this.room.winningTicketIndex = winIdx;
+      this.room.selectedModeId = tickets[winIdx].modeId;
+      this.room.phase = 'roulette';
+      this.room.phaseEndsAtMs = nowMs + ROULETTE_DURATION_MS;
+    }
+
+    _transitionToCountdown(nowMs) {
+      this.room.phase = 'countdown';
+      this.room.phaseEndsAtMs = nowMs + COUNTDOWN_DURATION_MS;
+      this.room.matchStartedAtMs = this.room.phaseEndsAtMs;
+    }
+
+    _transitionToPlaying(nowMs) {
+      this.room.phase = 'playing';
+      this.room.matchStartedAtMs = nowMs;
+      this.room.clearedCount = 0;
+      this.room.winnerId = null;
+      this.room.winnerName = null;
+      this.room.survival = null;
+      this.room.colorPaint = null;
+
+      let durationMs = MATCH_DURATION_MS;
+      if (this.room.selectedModeId === 'survival') durationMs = SURVIVAL_DURATION_MS;
+      else if (this.room.selectedModeId === 'color_paint') durationMs = COLOR_PAINT_DURATION_MS;
+
+      this.room.matchEndsAtMs = nowMs + durationMs;
+      this.room.phaseEndsAtMs = this.room.matchEndsAtMs;
+
+      for (const p of this.players.values()) {
+        p.cleared = false;
+        p.clearRank = 0;
+        p.kills = 0;
+        p.deaths = 0;
+        p.eatenUntilMs = 0;
+        p.shieldUntilMs = this.room.selectedModeId === 'eat_battle' ? (nowMs + 3000) : 0;
+        p.score = 0;
+        p.scale = 2.0;
+        p.scaleLevel = 1;
+        p.r = 255;
+        p.g = 255;
+        p.b = 255;
+        p.alive = true;
+        p.survivalJelliesEaten = 0;
+        p.lastFallHandledAtMs = 0;
+        p.paintCount = 0;
+        p.assignedR = null;
+        p.assignedG = null;
+        p.assignedB = null;
+      }
+
+      if (this.room.selectedModeId === 'survival') {
+        this._initSurvivalState(nowMs);
+      } else if (this.room.selectedModeId === 'color_paint') {
+        this._initColorPaintState(nowMs);
+      }
+    }
+
+    _finishMatchByTimeout(nowMs) {
+      const sorted = this._getSortedPlayers();
+      const top = sorted[0] || null;
+      this.room.phase = 'ended';
+      this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+      this.room.winnerId = top ? top.id : null;
+      this.room.winnerName = top ? top.name : null;
+
+      const msg = top
+        ? `🏁 시간 종료! 🏆 우승: ${top.name}`
+        : '🏁 라운드가 종료되었습니다!';
+      this._emitToAll(this._buildPhasePayload(nowMs, msg), { includeChat: true });
+    }
+
+    // --------------------------------------------------------------------------
+    // Mode 2: Eat Battle Collision Logic
+    // --------------------------------------------------------------------------
+    _processEatBattleCollisions(nowMs) {
+      const events = [];
+      const list = Array.from(this.players.values());
+
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (a.eatenUntilMs > nowMs) continue;
+
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          if (b.eatenUntilMs > nowMs) continue;
+
+          const dx = a.x - b.x;
+          const dz = a.z - b.z;
+          const dy = Math.abs(a.y - b.y);
+          const eatRadius = Math.max(2.4, (a.scale + b.scale) * 0.55);
+          const maxVert = Math.max(3.5, Math.max(a.scale, b.scale) * 1.15);
+          if (dy > maxVert || (dx * dx + dz * dz) > eatRadius * eatRadius) continue;
+
+          const aBigger = (a.scaleLevel > b.scaleLevel) || (a.scale >= b.scale * 1.12);
+          const bBigger = (b.scaleLevel > a.scaleLevel) || (b.scale >= a.scale * 1.12);
+
+          let killer = null;
+          let victim = null;
+          if (aBigger && b.shieldUntilMs <= nowMs) {
+            killer = a;
+            victim = b;
+          } else if (bBigger && a.shieldUntilMs <= nowMs) {
+            killer = b;
+            victim = a;
+          }
+
+          if (!killer || !victim) continue;
+
+          killer.kills++;
+          killer.score = Math.max(killer.score + 500, killer.kills * 500);
+
+          victim.deaths++;
+          victim.eatenUntilMs = nowMs + EAT_RESPAWN_DURATION_MS;
+          victim.shieldUntilMs = nowMs + EAT_RESPAWN_DURATION_MS + RESPAWN_SHIELD_DURATION_MS;
+          victim.scale = 2.0;
+          victim.scaleLevel = 1;
+          victim.r = 255;
+          victim.g = 255;
+          victim.b = 255;
+
+          events.push({
+            type: 'player_eaten',
+            serverTimeMs: nowMs,
+            killerId: killer.id,
+            killerName: killer.name,
+            victimId: victim.id,
+            victimName: victim.name,
+            killerKills: killer.kills,
+            respawnAtMs: victim.eatenUntilMs,
+            shieldUntilMs: victim.shieldUntilMs,
+            content: `⚔️ ${killer.name} 님이 ${victim.name} 님을 잡아먹었습니다! (총 ${killer.kills}킬)`,
+          });
+        }
+      }
+
+      return events;
+    }
+
+    // --------------------------------------------------------------------------
+    // Mode 3: Biscuit Survival Logic
+    // --------------------------------------------------------------------------
+    _initSurvivalState(nowMs) {
+      const pitch = SURVIVAL_TILE_SIZE + SURVIVAL_TILE_GAP;
+      const halfCols = (SURVIVAL_GRID_COLS - 1) * 0.5;
+      const halfRows = (SURVIVAL_GRID_ROWS - 1) * 0.5;
+      const tiles = [];
+
+      for (let r = 0; r < SURVIVAL_GRID_ROWS; r++) {
+        for (let c = 0; c < SURVIVAL_GRID_COLS; c++) {
+          tiles.push({
+            id: r * SURVIVAL_GRID_COLS + c,
+            col: c,
+            row: r,
+            x: round2((c - halfCols) * pitch),
+            z: round2((r - halfRows) * pitch),
+            state: 'normal',
+            stateChangedAtMs: nowMs,
+            stateEndsAtMs: 0,
+          });
+        }
+      }
+
+      const centerTiles = tiles.slice().sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z));
+      let idx = 0;
+      for (const p of this.players.values()) {
+        const spawnTile = centerTiles[idx % centerTiles.length];
+        p.x = spawnTile.x;
+        p.y = SURVIVAL_FLOOR_Y + 0.5;
+        p.z = spawnTile.z;
+        p.scaleLevel = 1;
+        p.scale = SURVIVAL_SCALES[0];
+        p.alive = true;
+        p.survivalJelliesEaten = 0;
+        p.score = 0;
+        idx++;
+      }
+
+      const jellies = [];
+      const shuffledTiles = shuffleInPlace(tiles.slice());
+      const count = Math.min(16, shuffledTiles.length);
+      for (let i = 0; i < count; i++) {
+        const t = shuffledTiles[i];
+        const col = SURVIVAL_JELLY_PALETTE[Math.floor(Math.random() * SURVIVAL_JELLY_PALETTE.length)];
+        const ox = (Math.random() - 0.5) * (SURVIVAL_TILE_SIZE * 0.45);
+        const oz = (Math.random() - 0.5) * (SURVIVAL_TILE_SIZE * 0.45);
+        jellies.push({
+          id: `sj-${i + 1}-${Math.floor(Math.random() * 10000)}`,
+          tileId: t.id,
+          x: round2(t.x + ox),
+          y: round2(SURVIVAL_FLOOR_Y + 0.1),
+          z: round2(t.z + oz),
+          r: col[0],
+          g: col[1],
+          b: col[2],
+          falling: false,
+          fallenAtMs: 0,
+        });
+      }
+
+      const pat = computeSurvivalPattern(0);
+      this.room.survival = {
+        cycle: 0,
+        speedTier: pat.speedTier,
+        safeIntervalMs: pat.safeMs,
+        blinkDurationMs: pat.blinkMs,
+        nextWaveAtMs: nowMs + pat.safeMs,
+        waveInProgress: false,
+        tiles,
+        jellies,
+      };
+    }
+
+    _processSurvivalTick(nowMs) {
+      const sv = this.room.survival;
+      if (!sv) return [];
+      const events = [];
+
+      let anyTileChangedToNormal = false;
+      for (const t of sv.tiles) {
+        if (t.state === 'blinking' && nowMs >= t.stateEndsAtMs) {
+          t.state = 'gone';
+          t.stateChangedAtMs = nowMs;
+          t.stateEndsAtMs = nowMs + SURVIVAL_GONE_MS;
+          for (const j of sv.jellies) {
+            if (!j.falling && j.tileId === t.id) {
+              j.falling = true;
+              j.fallenAtMs = nowMs;
+            }
+          }
+        } else if (t.state === 'gone' && nowMs >= t.stateEndsAtMs) {
+          t.state = 'normal';
+          t.stateChangedAtMs = nowMs;
+          t.stateEndsAtMs = 0;
+          anyTileChangedToNormal = true;
+        }
+      }
+
+      // Remove fallen jellies after 1.8s
+      for (let i = sv.jellies.length - 1; i >= 0; i--) {
+        if (sv.jellies[i].falling && nowMs - sv.jellies[i].fallenAtMs >= 1800) {
+          sv.jellies.splice(i, 1);
+        }
+      }
+
+      const anyWaveActive = sv.tiles.some((t) => t.state !== 'normal');
+      if (sv.waveInProgress && !anyWaveActive && anyTileChangedToNormal) {
+        const prevTier = sv.speedTier;
+        sv.waveInProgress = false;
+        sv.cycle++;
+        const pat = computeSurvivalPattern(sv.cycle);
+        sv.speedTier = pat.speedTier;
+        sv.safeIntervalMs = pat.safeMs;
+        sv.blinkDurationMs = pat.blinkMs;
+        sv.nextWaveAtMs = nowMs + pat.safeMs;
+        if (sv.speedTier > prevTier) {
+          events.push({
+            type: 'system',
+            serverTimeMs: nowMs,
+            content: `⚡ 비스킷 소멸 속도가 ${sv.speedTier + 1}단계로 빨라졌습니다!`,
+          });
+        }
+      }
+
+      if (!sv.waveInProgress && nowMs >= sv.nextWaveAtMs) {
+        const pat = computeSurvivalPattern(sv.cycle);
+        const normalTiles = sv.tiles.filter((t) => t.state === 'normal');
+        const maxDrop = Math.max(1, Math.min(pat.dropCount, normalTiles.length - 4));
+        shuffleInPlace(normalTiles);
+        for (let i = 0; i < maxDrop; i++) {
+          const t = normalTiles[i];
+          t.state = 'blinking';
+          t.stateChangedAtMs = nowMs;
+          t.stateEndsAtMs = nowMs + pat.blinkMs;
+        }
+        sv.waveInProgress = true;
+      }
+
+      // Proximity jelly eat + backup fall check
+      const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+      for (const p of this.players.values()) {
+        if (!p.alive) continue;
+
+        if (sinceStart >= 2500 && p.y <= -12.5 && nowMs - p.lastFallHandledAtMs >= 1500) {
+          p.lastFallHandledAtMs = nowMs;
+          const fallEvts = this._applySurvivalFall(p, nowMs);
+          for (const fe of fallEvts) events.push(fe);
+          if (!p.alive) continue;
+        }
+
+        const eatR = 1.6 + p.scale * 0.45;
+        const eatRSq = eatR * eatR;
+        for (let i = sv.jellies.length - 1; i >= 0; i--) {
+          const j = sv.jellies[i];
+          if (j.falling) continue;
+          const tile = sv.tiles[j.tileId];
+          if (tile && tile.state === 'gone') continue;
+          const dx = p.x - j.x;
+          const dz = p.z - j.z;
+          const dy = Math.abs(p.y - j.y);
+          if (dy <= 3.5 && (dx * dx + dz * dz) <= eatRSq) {
+            const evt = this._tryConsumeSurvivalJelly(p, j.id, nowMs);
+            if (evt) events.push(evt);
+          }
+        }
+      }
+
+      // Last-one-standing check
+      if (this.room.phase === 'playing' && this.players.size >= 2) {
+        const alive = Array.from(this.players.values()).filter((p) => p.alive);
+        if (alive.length <= 1) {
+          const winner = alive[0] || null;
+          this.room.phase = 'ended';
+          this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+          this.room.winnerId = winner ? winner.id : null;
+          this.room.winnerName = winner ? winner.name : null;
+          events.push(
+            this._buildPhasePayload(
+              nowMs,
+              winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 모든 플레이어가 탈락하여 라운드가 종료되었습니다!'
+            )
+          );
+        }
+      }
+
+      return events;
+    }
+
+    _tryConsumeSurvivalJelly(p, jellyId, nowMs) {
+      const sv = this.room.survival;
+      if (!sv) return null;
+      const idx = sv.jellies.findIndex((j) => j.id === jellyId);
+      if (idx < 0) return null;
+      const j = sv.jellies[idx];
+      if (j.falling) return null;
+      const tile = sv.tiles[j.tileId];
+      if (tile && tile.state === 'gone') return null;
+
+      sv.jellies.splice(idx, 1);
+      p.score += 100;
+      p.survivalJelliesEaten++;
+
+      let levelUpMsg = null;
+      if (p.scaleLevel < 5 && p.survivalJelliesEaten >= SURVIVAL_JELLIES_PER_LEVEL) {
+        p.survivalJelliesEaten = 0;
+        p.scaleLevel++;
+        p.scale = SURVIVAL_SCALES[p.scaleLevel - 1];
+        levelUpMsg = `✨ ${p.name} 님이 Lv.${p.scaleLevel}로 성장했습니다!`;
+      }
+
+      return {
+        type: 'survival_jelly_eaten',
+        serverTimeMs: nowMs,
+        playerId: p.id,
+        sender: p.name,
+        jellyId: j.id,
+        x: j.x,
+        y: j.y,
+        z: j.z,
+        scaleLevel: p.scaleLevel,
+        scale: p.scale,
+        content: levelUpMsg,
+      };
+    }
+
+    _applySurvivalFall(p, nowMs) {
+      const sv = this.room.survival;
+      const events = [];
+
+      if (p.scaleLevel <= 1) {
+        p.alive = false;
+        p.deaths++;
+        events.push({
+          type: 'survival_eliminated',
+          serverTimeMs: nowMs,
+          playerId: p.id,
+          sender: p.name,
+          content: `💀 ${p.name} 님이 Lv.1에서 낙하하여 탈락했습니다!`,
+        });
+
+        if (this.players.size >= 2) {
+          const alive = Array.from(this.players.values()).filter((pl) => pl.alive);
+          if (alive.length <= 1) {
+            const winner = alive[0] || null;
+            this.room.phase = 'ended';
+            this.room.phaseEndsAtMs = nowMs + ENDED_RESET_DURATION_MS;
+            this.room.winnerId = winner ? winner.id : null;
+            this.room.winnerName = winner ? winner.name : null;
+            events.push(
+              this._buildPhasePayload(
+                nowMs,
+                winner ? `🏆 최후의 생존자 ${winner.name} 님이 우승했습니다!` : '🏁 모든 플레이어가 탈락했습니다!'
+              )
+            );
+          }
+        }
+        return events;
+      }
+
+      p.scaleLevel = Math.max(1, p.scaleLevel - 1);
+      p.scale = SURVIVAL_SCALES[p.scaleLevel - 1];
+      p.survivalJelliesEaten = 0;
+
+      const normalTiles = sv ? sv.tiles.filter((t) => t.state === 'normal') : [];
+      const fallbackTiles = normalTiles.length > 0
+        ? normalTiles
+        : (sv ? sv.tiles.filter((t) => t.state !== 'gone') : []);
+      const pool = fallbackTiles.length > 0 ? fallbackTiles : (sv ? sv.tiles : []);
+      const pick = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : { x: 0, z: 0 };
+
+      p.x = pick.x;
+      p.y = SURVIVAL_FLOOR_Y + 2.0;
+      p.z = pick.z;
+
+      events.push({
+        type: 'survival_respawn',
+        serverTimeMs: nowMs,
+        playerId: p.id,
+        sender: p.name,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        scaleLevel: p.scaleLevel,
+        scale: p.scale,
+        content: `🪂 ${p.name} 님이 낙하하여 Lv.${p.scaleLevel}로 부활했습니다!`,
+      });
+      return events;
+    }
+
+    // --------------------------------------------------------------------------
+    // Mode 4: Color Paint Logic (NavMesh AI + Touch/Paint)
+    // --------------------------------------------------------------------------
+    _initColorPaintState(nowMs) {
+      let i = 0;
+      for (const p of this.players.values()) {
+        const col = PAINT_PLAYER_PALETTE[i % PAINT_PLAYER_PALETTE.length];
+        p.assignedR = col[0];
+        p.assignedG = col[1];
+        p.assignedB = col[2];
+        p.r = col[0];
+        p.g = col[1];
+        p.b = col[2];
+        p.scale = 2.0;
+        p.scaleLevel = 1;
+        p.paintCount = 0;
+        p.score = 0;
+        i++;
+      }
+
+      const spawns = navCache.spawns.length > 0 ? navCache.spawns : [
+        { x: -104.8, y: -18.4, z: -52.7 },
+      ];
+
+      const jellies = spawns.map((sp, idx) => {
+        const hasAi = (idx % 2 === 0) || (idx % 5 === 1);
+        const tgt = hasAi ? pickNearbyNavTarget(sp.x, sp.y, sp.z, sp.x, sp.z) : { x: sp.x, z: sp.z };
+        return {
+          id: `pj-${idx + 1}`,
+          ownerId: null,
+          x: round2(sp.x),
+          y: round2(sp.y),
+          z: round2(sp.z),
+          homeX: sp.x,
+          homeZ: sp.z,
+          targetX: tgt.x,
+          targetZ: tgt.z,
+          yaw: Math.random() * Math.PI * 2,
+          speed: 3.4 + Math.random() * 2.2,
+          hasAi,
+          walking: false,
+          waitUntilMs: nowMs + 200 + Math.floor(Math.random() * 1200),
+          r: 255,
+          g: 255,
+          b: 255,
+        };
+      });
+
+      this.room.colorPaint = { jellies };
+    }
+
+    _processColorPaintTick(nowMs) {
+      const cp = this.room.colorPaint;
+      if (!cp) return [];
+      const events = [];
+      const dt = 0.05;
+
+      // 1) Wandering AI on NavMesh
+      for (const j of cp.jellies) {
+        if (!j.hasAi) {
+          j.walking = false;
+          continue;
+        }
+        if (nowMs < j.waitUntilMs) {
+          j.walking = false;
+          continue;
+        }
+        const dx = j.targetX - j.x;
+        const dz = j.targetZ - j.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.75) {
+          j.walking = false;
+          j.waitUntilMs = nowMs + 600 + Math.floor(Math.random() * 1200);
+          const next = pickNearbyNavTarget(j.x, j.y, j.z, j.homeX, j.homeZ);
+          j.targetX = next.x;
+          j.targetZ = next.z;
+          continue;
+        }
+
+        const dirX = dx / dist;
+        const dirZ = dz / dist;
+        const step = Math.min(dist, j.speed * dt);
+        const nx = j.x + dirX * step;
+        const nz = j.z + dirZ * step;
+        const probeX = j.x + dirX * (step + 0.7);
+        const probeZ = j.z + dirZ * (step + 0.7);
+
+        const nextY = trySampleNavMesh(nx, nz, j.y, 1.6);
+        const probeY = nextY !== null ? trySampleNavMesh(probeX, probeZ, nextY, 1.8) : null;
+        if (nextY !== null && probeY !== null) {
+          j.x = round2(nx);
+          j.y = round2(nextY);
+          j.z = round2(nz);
+          j.yaw = Math.atan2(dx, dz);
+          j.walking = true;
+        } else {
+          j.walking = false;
+          j.waitUntilMs = nowMs + 150 + Math.floor(Math.random() * 300);
+          const next = pickNearbyNavTarget(j.x, j.y, j.z, j.homeX, j.homeZ);
+          j.targetX = next.x;
+          j.targetZ = next.z;
+        }
+      }
+
+      // 2) Touch / paint check
+      let anyPainted = false;
+      const touchRadiusSq = 3.3 * 3.3;
+
+      for (const p of this.players.values()) {
+        if (p.assignedR === null || p.assignedG === null || p.assignedB === null) continue;
+        for (const j of cp.jellies) {
+          if (j.ownerId === p.id) continue;
+          const dy = Math.abs(p.y - j.y);
+          if (dy > 4.5) continue;
+          const dx = p.x - j.x;
+          const dz = p.z - j.z;
+          if (dx * dx + dz * dz <= touchRadiusSq) {
+            j.ownerId = p.id;
+            j.r = p.assignedR;
+            j.g = p.assignedG;
+            j.b = p.assignedB;
+            anyPainted = true;
+            events.push({
+              type: 'jelly_painted',
+              serverTimeMs: nowMs,
+              playerId: p.id,
+              sender: p.name,
+              jellyId: j.id,
+              x: j.x,
+              y: j.y,
+              z: j.z,
+              r: j.r,
+              g: j.g,
+              b: j.b,
+            });
+          }
+        }
+      }
+
+      if (anyPainted) {
+        const counts = new Map();
+        for (const j of cp.jellies) {
+          if (j.ownerId) counts.set(j.ownerId, (counts.get(j.ownerId) || 0) + 1);
+        }
+        for (const p of this.players.values()) {
+          p.paintCount = counts.get(p.id) || 0;
+          p.score = p.paintCount * 100;
+        }
+      }
+
+      return events;
+    }
+
+    // --------------------------------------------------------------------------
+    // DTO / Payload Builders (Matches jelly-mp-bridge.js schema 1:1)
+    // --------------------------------------------------------------------------
+    _buildVoteCounts() {
+      const counts = {};
+      for (const m of GAME_MODES) counts[m.id] = 0;
+      for (const mid of this.room.votes.values()) {
+        if (typeof counts[mid] === 'number') counts[mid]++;
+      }
+      return counts;
+    }
+
+    _getSortedPlayers() {
+      const list = Array.from(this.players.values());
+      const mode = this.room.selectedModeId;
+      if (mode === 'eat_battle') {
+        list.sort((a, b) => (b.kills - a.kills) || (b.scaleLevel - a.scaleLevel) || (b.score - a.score));
+      } else if (mode === 'survival') {
+        list.sort((a, b) => (Number(b.alive) - Number(a.alive)) || (b.scaleLevel - a.scaleLevel) || (b.score - a.score));
+      } else if (mode === 'color_paint') {
+        list.sort((a, b) => (b.paintCount - a.paintCount) || a.name.localeCompare(b.name));
+      } else {
+        list.sort((a, b) => {
+          if (a.cleared !== b.cleared) return a.cleared ? -1 : 1;
+          const ar = a.clearRank || 999999;
+          const br = b.clearRank || 999999;
+          if (ar !== br) return ar - br;
+          return (b.scaleLevel - a.scaleLevel) || (b.score - a.score);
+        });
+      }
+      return list;
+    }
+
+    _serializePlayers() {
+      return this._getSortedPlayers().map((p) => ({
+        id: p.id,
+        name: p.name,
+        x: round2(p.x),
+        y: round2(p.y),
+        z: round2(p.z),
+        yaw: round2(p.yaw),
+        scale: round2(p.scale),
+        scaleLevel: p.scaleLevel,
+        r: p.r,
+        g: p.g,
+        b: p.b,
+        anim: p.anim,
+        score: p.score,
+        cleared: p.cleared,
+        clearRank: p.clearRank,
+        kills: p.kills,
+        deaths: p.deaths,
+        eatenUntilMs: p.eatenUntilMs,
+        shieldUntilMs: p.shieldUntilMs,
+        votedModeId: p.votedModeId,
+        isReady: p.isReady,
+        alive: p.alive,
+        survivalProgress: p.survivalJelliesEaten,
+        paintCount: p.paintCount,
+        assignedR: p.assignedR,
+        assignedG: p.assignedG,
+        assignedB: p.assignedB,
+      }));
+    }
+
+    _buildSurvivalDto() {
+      const sv = this.room.survival;
+      if (!sv) return null;
+      const aliveCount = Array.from(this.players.values()).filter((p) => p.alive).length;
+      return {
+        gridCols: SURVIVAL_GRID_COLS,
+        gridRows: SURVIVAL_GRID_ROWS,
+        tileSize: SURVIVAL_TILE_SIZE,
+        tileGap: SURVIVAL_TILE_GAP,
+        floorY: SURVIVAL_FLOOR_Y,
+        cycle: sv.cycle,
+        speedTier: sv.speedTier,
+        aliveCount,
+        totalCount: this.players.size,
+        tiles: sv.tiles.map((t) => ({
+          id: t.id,
+          col: t.col,
+          row: t.row,
+          x: t.x,
+          z: t.z,
+          state: t.state,
+          stateChangedAtMs: t.stateChangedAtMs,
+          stateEndsAtMs: t.stateEndsAtMs,
+        })),
+        jellies: sv.jellies.map((j) => ({
+          id: j.id,
+          tileId: j.tileId,
+          x: j.x,
+          y: j.y,
+          z: j.z,
+          r: j.r,
+          g: j.g,
+          b: j.b,
+          falling: j.falling,
+          fallenAtMs: j.fallenAtMs,
+        })),
+      };
+    }
+
+    _buildColorPaintDto() {
+      const cp = this.room.colorPaint;
+      if (!cp) return null;
+      const scores = Array.from(this.players.values())
+        .map((p) => ({
+          playerId: p.id,
+          playerName: p.name,
+          count: p.paintCount,
+          r: p.assignedR ?? 255,
+          g: p.assignedG ?? 255,
+          b: p.assignedB ?? 255,
+        }))
+        .sort((a, b) => (b.count - a.count) || a.playerName.localeCompare(b.playerName));
+
+      return {
+        totalJellies: cp.jellies.length,
+        jellies: cp.jellies.map((j) => ({
+          id: j.id,
+          ownerId: j.ownerId,
+          x: j.x,
+          y: j.y,
+          z: j.z,
+          yaw: round2(j.yaw),
+          walking: j.walking,
+          r: j.r,
+          g: j.g,
+          b: j.b,
+        })),
+        scores,
+      };
+    }
+
+    _buildPhasePayload(nowMs, content) {
+      const playerVotes = {};
+      for (const [uid, mid] of this.room.votes.entries()) playerVotes[uid] = mid;
+
+      return {
+        type: 'phase_update',
+        room: this.roomId,
+        serverTimeMs: nowMs,
+        phase: this.room.phase,
+        phaseEndsAtMs: this.room.phaseEndsAtMs,
+        matchStartedAtMs: this.room.matchStartedAtMs,
+        matchEndsAtMs: this.room.matchEndsAtMs,
+        selectedModeId: this.room.selectedModeId,
+        selectedMode: findMode(this.room.selectedModeId),
+        modes: GAME_MODES,
+        votes: this._buildVoteCounts(),
+        playerVotes,
+        minPlayers: MIN_PLAYERS_TO_START,
+        readyCount: this.room.readyPlayers.size,
+        requiredMajority: requiredMajority(this.players.size),
+        readyPlayerIds: Array.from(this.room.readyPlayers),
+        rouletteTickets: this.room.rouletteTickets,
+        winningTicketIndex: this.room.winningTicketIndex,
+        winnerId: this.room.winnerId,
+        winnerName: this.room.winnerName,
+        survival: this._buildSurvivalDto(),
+        colorPaint: this._buildColorPaintDto(),
+        content: content || undefined,
+      };
+    }
+
+    _buildReadyPayload(nowMs, content) {
+      return {
+        type: 'ready_update',
+        room: this.roomId,
+        serverTimeMs: nowMs,
+        phase: this.room.phase,
+        phaseEndsAtMs: this.room.phaseEndsAtMs,
+        minPlayers: MIN_PLAYERS_TO_START,
+        readyCount: this.room.readyPlayers.size,
+        requiredMajority: requiredMajority(this.players.size),
+        readyPlayerIds: Array.from(this.room.readyPlayers),
+        content: content || undefined,
+      };
+    }
+
+    _buildWelcomePayload(targetPlayerId) {
+      const nowMs = this._now();
+      return {
+        ...this._buildPhasePayload(nowMs, null),
+        type: 'welcome',
+        playerId: targetPlayerId,
+        room: this.roomId,
+        serverLabel: this.roomLabel,
+        targetColor: this.room.targetColor,
+        targetScaleLevel: this.room.targetScaleLevel,
+        players: this._serializePlayers(),
+      };
+    }
+
+    _buildSnapshotPayload(nowMs) {
+      return {
+        type: 'players_snapshot',
+        room: this.roomId,
+        serverTimeMs: nowMs,
+        phase: this.room.phase,
+        phaseEndsAtMs: this.room.phaseEndsAtMs,
+        matchStartedAtMs: this.room.matchStartedAtMs,
+        matchEndsAtMs: this.room.matchEndsAtMs,
+        readyCount: this.room.readyPlayers.size,
+        requiredMajority: requiredMajority(this.players.size),
+        readyPlayerIds: Array.from(this.room.readyPlayers),
+        winnerName: this.room.winnerName,
+        survival: this._buildSurvivalDto(),
+        colorPaint: this._buildColorPaintDto(),
+        players: this._serializePlayers(),
+      };
+    }
+  }
+
+  window.JellyHostEngine = JellyHostEngine;
+})();

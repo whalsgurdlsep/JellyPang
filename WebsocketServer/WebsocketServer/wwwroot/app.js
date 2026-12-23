@@ -237,6 +237,22 @@
           appendChatMessage(msg);
           break;
 
+        case "peer_joined":
+        case "peer_left":
+          if (msg.content) appendSystemMessage(msg.content);
+          if (Array.isArray(msg.users)) renderUsers(msg.users);
+          break;
+
+        case "host_changed":
+          if (Array.isArray(msg.users)) renderUsers(msg.users);
+          break;
+
+        case "relay":
+          if (msg.payload && msg.payload.content) {
+            appendSystemMessage(msg.payload.content);
+          }
+          break;
+
         case "system":
         case "player_left":
         case "player_cleared":

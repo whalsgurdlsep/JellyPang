@@ -7,9 +7,11 @@ using WebsocketServer.Services;
 namespace WebsocketServer.Handlers;
 
 /// <summary>
-/// 실시간 멀티플레이어 게임 WebSocket 엔드포인트(/ws/game) 핸들러입니다.
+/// 범용 방(Room) 기반 WebSocket 에코/릴레이 핸들러입니다.
+/// - /ws/relay, /ws/jelly (기본 clientType = "game")
+/// - /ws (기본 clientType = "chat")
 /// </summary>
-public sealed class GameWebSocketHandler
+public sealed class RelayWebSocketHandler
 {
     private const int ReceiveBufferSize = 4096;
 
@@ -18,21 +20,21 @@ public sealed class GameWebSocketHandler
         PropertyNameCaseInsensitive = true
     };
 
-    private readonly GameEngineService _gameEngine;
-    private readonly ILogger<GameWebSocketHandler> _logger;
+    private readonly RelayServerService _relayService;
+    private readonly ILogger<RelayWebSocketHandler> _logger;
     private readonly int _maxMessageSizeBytes;
 
-    public GameWebSocketHandler(
-        GameEngineService gameEngine,
+    public RelayWebSocketHandler(
+        RelayServerService relayService,
         IConfiguration configuration,
-        ILogger<GameWebSocketHandler> logger)
+        ILogger<RelayWebSocketHandler> logger)
     {
-        _gameEngine = gameEngine;
+        _relayService = relayService;
         _logger = logger;
-        _maxMessageSizeBytes = configuration.GetValue("WebSocketOptions:MaxMessageSizeBytes", 65536);
+        _maxMessageSizeBytes = configuration.GetValue("WebSocketOptions:MaxMessageSizeBytes", 131072);
     }
 
-    public async Task HandleAsync(HttpContext context, CancellationToken cancellationToken)
+    public async Task HandleAsync(HttpContext context, CancellationToken cancellationToken, string defaultClientType = "game")
     {
         if (!context.WebSockets.IsWebSocketRequest)
         {
@@ -42,7 +44,7 @@ public sealed class GameWebSocketHandler
         }
 
         using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
-        var client = _gameEngine.AddConnection(webSocket);
+        var client = _relayService.AddConnection(webSocket, defaultClientType);
 
         try
         {
@@ -54,11 +56,11 @@ public sealed class GameWebSocketHandler
         }
         catch (WebSocketException ex)
         {
-            _logger.LogDebug(ex, "Game WebSocket error on client {ClientId}", client.Id);
+            _logger.LogDebug(ex, "Relay WebSocket error on client {ClientId}", client.Id);
         }
         finally
         {
-            await _gameEngine.RemoveConnectionAsync(client.Id);
+            await _relayService.RemoveConnectionAsync(client.Id);
 
             if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
@@ -72,13 +74,13 @@ public sealed class GameWebSocketHandler
                 }
                 catch
                 {
-                    // 이미 닫힌 연결은 무시
+                    // 무시
                 }
             }
         }
     }
 
-    private async Task ReceiveLoopAsync(GameClientConnection client, CancellationToken cancellationToken)
+    private async Task ReceiveLoopAsync(RelayClientConnection client, CancellationToken cancellationToken)
     {
         var buffer = new byte[ReceiveBufferSize];
 
@@ -118,45 +120,78 @@ public sealed class GameWebSocketHandler
             }
 
             var rawText = Encoding.UTF8.GetString(ms.ToArray());
-            await ProcessPayloadAsync(client, rawText, cancellationToken);
+            await ProcessMessageAsync(client, rawText, cancellationToken);
         }
     }
 
-    private async Task ProcessPayloadAsync(GameClientConnection client, string rawText, CancellationToken cancellationToken)
+    private async Task ProcessMessageAsync(RelayClientConnection client, string rawText, CancellationToken cancellationToken)
     {
-        GameClientPayload? payload;
+        using var doc = ParseOrNull(rawText);
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        RelayClientEnvelope? envelope;
         try
         {
-            payload = JsonSerializer.Deserialize<GameClientPayload>(rawText, JsonOptions);
+            envelope = doc.RootElement.Deserialize<RelayClientEnvelope>(JsonOptions);
         }
         catch (JsonException)
         {
             return;
         }
 
-        if (payload is null || string.IsNullOrWhiteSpace(payload.Type))
+        if (envelope is null || string.IsNullOrWhiteSpace(envelope.Type))
         {
             return;
         }
 
-        switch (payload.Type.Trim().ToLowerInvariant())
+        var targetRoom = !string.IsNullOrWhiteSpace(envelope.Room) ? envelope.Room : envelope.Server;
+
+        switch (envelope.Type.Trim().ToLowerInvariant())
         {
             case "join":
-            case "respawn":
-                await _gameEngine.JoinOrRespawnAsync(client, payload.Nickname, payload.Color, cancellationToken);
+                await _relayService.HandleJoinAsync(client, envelope.Nickname, targetRoom, envelope.ClientType, cancellationToken);
                 break;
 
-            case "input":
-                _gameEngine.UpdateInput(client.Id, payload.Dx, payload.Dy);
+            case "change_room":
+            case "switch_server":
+                await _relayService.HandleChangeRoomAsync(client, targetRoom, cancellationToken);
+                break;
+
+            case "relay":
+                await _relayService.HandleRelayAsync(client.Id, envelope, cancellationToken);
+                break;
+
+            case "room_meta":
+                await _relayService.HandleRoomMetaAsync(client.Id, envelope, cancellationToken);
                 break;
 
             case "chat":
-                await _gameEngine.BroadcastChatAsync(client.Id, payload.Content, cancellationToken);
+                await _relayService.HandleChatAsync(client.Id, envelope.Content, cancellationToken);
                 break;
 
             case "ping":
-                await _gameEngine.SendPongAsync(client, cancellationToken);
+                await _relayService.SendPongAsync(client, envelope.ClientTimeMs, cancellationToken);
                 break;
+
+            default:
+                // 알 수 없는 커스텀 메시지는 같은 방의 다른 게임 피어들에게 순수 에코 중계
+                await _relayService.HandleRawEchoAsync(client.Id, doc.RootElement.Clone(), cancellationToken);
+                break;
+        }
+    }
+
+    private static JsonDocument? ParseOrNull(string rawText)
+    {
+        try
+        {
+            return JsonDocument.Parse(rawText);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 }

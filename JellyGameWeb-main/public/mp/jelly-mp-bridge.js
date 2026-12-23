@@ -1728,6 +1728,9 @@
       inStageFlow: false,
       joinBlockedByLock: false,
       myId: null,
+      hostId: null,
+      isHost: false,
+      roomPeers: [],
       nickname: savedNick || '',
       selectedServer: savedServer || 'server-1',
       activeServer: null,
@@ -1886,8 +1889,8 @@
             cz: av.cz,
             alive: av.alive !== false,
           })),
-          onSurvivalFall: () => sendJson({ type: 'survival_fall' }),
-          onSurvivalEatJelly: (jellyId) => sendJson({ type: 'survival_eat_jelly', jellyId }),
+          onSurvivalFall: () => sendGameToHost({ type: 'survival_fall' }),
+          onSurvivalEatJelly: (jellyId) => sendGameToHost({ type: 'survival_eat_jelly', jellyId }),
           onMode2SpeedPct: (pct) => { state.currentSpeedPct = pct; },
         });
       } catch (_) { /* ignore */ }
@@ -2324,7 +2327,8 @@
 
         const name = document.createElement('span');
         name.className = 'mp-player-name';
-        name.textContent = isMe ? `${p.name} (나)` : p.name;
+        const hostCrown = p.id === state.hostId ? '👑 ' : '';
+        name.textContent = isMe ? `${hostCrown}${p.name} (나)` : `${hostCrown}${p.name}`;
 
         left.appendChild(dot);
         left.appendChild(name);
@@ -2480,7 +2484,7 @@
           if (rBtn) {
             rBtn.addEventListener('click', () => {
               if (state.players.length < (state.minPlayers || 2)) return;
-              sendJson({ type: 'ready_vote', ready: !state.myReady });
+              sendGameToHost({ type: 'ready_vote', ready: !state.myReady });
             });
           }
         }
@@ -2531,7 +2535,8 @@
           wpEl.innerHTML = state.players
             .map((p) => {
               const isR = readySet.has(p.id) || p.isReady;
-              return `<span class="mp-waiting-chip${isR ? ' ready' : ''}">${isR ? '✅' : '⏳'} ${p.name}${p.id === state.myId ? ' (나)' : ''}</span>`;
+              const crown = p.id === state.hostId ? '👑 ' : '';
+              return `<span class="mp-waiting-chip${isR ? ' ready' : ''}">${isR ? '✅' : '⏳'} ${crown}${p.name}${p.id === state.myId ? ' (나)' : ''}</span>`;
             })
             .join('');
         }
@@ -2573,7 +2578,7 @@
             `;
             card.addEventListener('click', () => {
               state.myVotedModeId = mode.id;
-              sendJson({ type: 'vote_mode', modeId: mode.id });
+              sendGameToHost({ type: 'vote_mode', modeId: mode.id });
               updateVoteCardsDom();
             });
             grid.appendChild(card);
@@ -2691,8 +2696,18 @@
     }
 
     // ============================================================================
-    // REST API Integration (/api/time, /api/modes, /api/rooms)
+    // REST API Integration (/api/time, /api/rooms) + Pure Echo/Relay Host Engine
     // ============================================================================
+    function normalizeServerList(rawList) {
+      if (!Array.isArray(rawList)) return [];
+      return rawList.map((s) => ({
+        ...s,
+        phase: (s.meta && s.meta.phase) ? s.meta.phase : (s.locked ? 'playing' : 'waiting'),
+        selectedModeName: (s.meta && s.meta.selectedModeName) ? s.meta.selectedModeName : null,
+        joinable: typeof s.joinable === 'boolean' ? s.joinable : !s.locked,
+      }));
+    }
+
     async function syncServerTimeViaApi() {
       try {
         const t0 = performance.now();
@@ -2711,20 +2726,9 @@
         const data = await res.json();
         if (typeof data.serverTimeMs === 'number') syncClockFromServer(data.serverTimeMs, 10);
         if (Array.isArray(data.rooms) && data.rooms.length > 0) {
-          state.servers = data.rooms;
+          state.servers = normalizeServerList(data.rooms);
           renderServerList();
           if (!state.connected) updateUiChrome();
-        }
-      } catch (_) { /* ignore */ }
-    }
-
-    async function loadModesFromApi() {
-      try {
-        const res = await fetch('/api/modes');
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data.modes) && data.modes.length > 0) {
-          state.modes = data.modes;
         }
       } catch (_) { /* ignore */ }
     }
@@ -2750,6 +2754,69 @@
       if (state.ws && state.ws.readyState === WebSocket.OPEN) {
         state.ws.send(JSON.stringify(obj));
       }
+    }
+
+    const CLIENT_TO_HOST_TYPES = new Set([
+      'request_sync',
+      'state',
+      'ready_vote',
+      'vote_mode',
+      'jelly_eat',
+      'cleared',
+      'restart',
+      'survival_fall',
+      'survival_eat_jelly',
+    ]);
+
+    const hostEngine = typeof window.JellyHostEngine === 'function'
+      ? new window.JellyHostEngine({
+          now: () => serverNow(),
+          sendRelay: (target, payload, opts) => {
+            sendJson({
+              type: 'relay',
+              target,
+              includeChat: !!(opts && opts.includeChat),
+              dropIfBusy: !!(opts && opts.dropIfBusy),
+              payload,
+            });
+          },
+          onLocalMessage: (payload) => handleGameMessage(payload),
+          sendRoomMeta: (locked, meta) => {
+            sendJson({ type: 'room_meta', locked: !!locked, meta });
+          },
+        })
+      : null;
+
+    function sendGameToHost(payload, opts) {
+      if (!state.connected || !payload) return;
+      if (state.isHost && hostEngine && hostEngine.active) {
+        hostEngine.handleClientMessage(state.myId, state.nickname, payload);
+        return;
+      }
+      sendJson({
+        type: 'relay',
+        target: 'host',
+        dropIfBusy: !!(opts && opts.dropIfBusy),
+        payload,
+      });
+    }
+
+    function buildHostMigrationSnapshot() {
+      return {
+        phase: state.phase,
+        phaseEndsAtMs: state.phaseEndsAtMs,
+        matchStartedAtMs: state.matchStartedAtMs,
+        matchEndsAtMs: state.matchEndsAtMs,
+        selectedModeId: state.selectedModeId,
+        targetColor: state.targetColor,
+        targetScaleLevel: state.targetScaleLevel,
+        rouletteTickets: state.rouletteTickets,
+        winningTicketIndex: state.winningTicketIndex,
+        winnerName: state.winnerName,
+        survival: state.survival,
+        colorPaint: state.colorPaint,
+        players: state.players,
+      };
     }
 
     function clearStageEntities() {
@@ -2915,6 +2982,7 @@
     }
 
     function cleanupSocket() {
+      if (hostEngine) hostEngine.stop();
       if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
       if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
       if (state.ws) {
@@ -2923,6 +2991,9 @@
         try { old.close(); } catch (_) { /* ignore */ }
       }
       state.connected = false;
+      state.hostId = null;
+      state.isHost = false;
+      state.roomPeers = [];
       state.activeServer = null;
       state.activeServerLabel = '';
       state.rttMs = null;
@@ -2948,9 +3019,178 @@
       syncMultiplayerToEngine();
     }
 
+    function handleGameMessage(msg) {
+      if (!msg || typeof msg.type !== 'string') return;
+      switch (msg.type) {
+        case 'welcome': {
+          const alreadySyncedThisRoom = state.lastWelcomedRoom === msg.room && state.players.length > 0;
+          state.myId = msg.playerId || state.myId;
+          state.activeServer = msg.room || state.activeServer || state.selectedServer;
+          state.selectedServer = state.activeServer;
+          state.activeServerLabel = msg.serverLabel || state.activeServerLabel || getServerLabel(state.activeServer);
+          state.targetColor = msg.targetColor || null;
+          state.targetScaleLevel = msg.targetScaleLevel || null;
+
+          applyPhaseData(msg);
+          if (Array.isArray(msg.players)) syncSnapshot(msg.players);
+
+          updateUiChrome();
+          renderPlayersList(true);
+          sendCurrentStateNow();
+          if (!alreadySyncedThisRoom) {
+            state.lastWelcomedRoom = state.activeServer;
+            const roleSuffix = state.isHost ? ' (👑 방장)' : '';
+            const notice = `🎪 ${state.activeServerLabel}(#${state.activeServer})에 입장했습니다!${roleSuffix}`;
+            appendChat('', notice, true);
+            showToast(notice);
+          }
+          break;
+        }
+
+        case 'phase_update':
+        case 'ready_update':
+          applyPhaseData(msg);
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          updateUiChrome();
+          renderPlayersList(true);
+          break;
+
+        case 'vote_update':
+          applyPhaseData(msg);
+          if (msg.content) appendChat('', msg.content, true);
+          updateVoteCardsDom();
+          break;
+
+        case 'player_eaten':
+          if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          if (msg.victimId === state.myId) {
+            state.myEatenUntilMs = msg.respawnAtMs || (serverNow() + 3000);
+            state.myShieldUntilMs = msg.shieldUntilMs || (serverNow() + 6500);
+            state.myEatenBy = msg.killerName || '상대방';
+            state.pendingRespawnReset = true;
+          }
+          break;
+
+        case 'room_goal':
+          state.targetColor = msg.targetColor || state.targetColor;
+          state.targetScaleLevel = msg.targetScaleLevel || state.targetScaleLevel;
+          renderPlayersList(true);
+          break;
+
+        case 'players_snapshot':
+          if (msg.room && state.activeServer && msg.room.toLowerCase() !== state.activeServer.toLowerCase()) return;
+          if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
+          if (msg.phase && msg.phase !== state.phase) applyPhaseData(msg);
+          else {
+            if (typeof msg.readyCount === 'number') state.readyCount = msg.readyCount;
+            if (typeof msg.requiredMajority === 'number') state.requiredMajority = msg.requiredMajority;
+            if (Array.isArray(msg.readyPlayerIds)) {
+              state.readyPlayerIds = msg.readyPlayerIds;
+              state.myReady = !!(state.myId && msg.readyPlayerIds.includes(state.myId));
+            }
+            if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
+            if (msg.matchStartedAtMs !== undefined) state.matchStartedAtMs = msg.matchStartedAtMs;
+            if (msg.matchEndsAtMs !== undefined) state.matchEndsAtMs = msg.matchEndsAtMs;
+            if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
+            if (msg.survival !== undefined) state.survival = msg.survival;
+            if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
+          }
+          if (Array.isArray(msg.players)) syncSnapshot(msg.players);
+          break;
+
+        case 'survival_respawn':
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          if (msg.playerId === state.myId) {
+            state.survivalLocal.x = typeof msg.x === 'number' ? msg.x : 0;
+            state.survivalLocal.y = typeof msg.y === 'number' ? msg.y : 2.0;
+            state.survivalLocal.z = typeof msg.z === 'number' ? msg.z : 0;
+            state.survivalLocal.vy = 0;
+            state.survivalLocal.grounded = false;
+            state.survivalLocal.level = msg.scaleLevel || 1;
+            state.survivalLocal.scale = msg.scale || 2.0;
+            state.survivalLocal.respawnFlashUntilMs = serverNow() + 1800;
+          }
+          break;
+
+        case 'survival_eliminated':
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          if (msg.playerId === state.myId) {
+            state.survivalLocal.alive = false;
+            state.survivalKeys.clear();
+          }
+          break;
+
+        case 'survival_jelly_eaten':
+          if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+            state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: 'rgba(251, 191, 36, 0.9)' });
+          }
+          if (msg.playerId === state.myId && typeof msg.scaleLevel === 'number') {
+            state.survivalLocal.level = msg.scaleLevel;
+            if (typeof msg.scale === 'number') state.survivalLocal.scale = msg.scale;
+          }
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          break;
+
+        case 'jelly_painted':
+          if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+            const col = (typeof msg.r === 'number' && typeof msg.g === 'number' && typeof msg.b === 'number')
+              ? `rgba(${msg.r}, ${msg.g}, ${msg.b}, 0.92)`
+              : 'rgba(168, 85, 247, 0.9)';
+            state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: col });
+          }
+          break;
+
+        case 'jelly_eaten':
+          if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+            state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now() });
+          }
+          break;
+
+        case 'player_cleared':
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          break;
+
+        case 'player_left':
+          if (msg.playerId) state.avatars.delete(msg.playerId);
+          if (msg.content) appendChat('', msg.content, true);
+          break;
+
+        case 'system':
+          if (msg.content) {
+            appendChat('', msg.content, true);
+            showToast(msg.content);
+          }
+          break;
+
+        case 'error':
+          if (msg.content) showToast(`⚠️ ${msg.content}`);
+          break;
+      }
+    }
+
     function connectToSelectedServer() {
       cleanupSocket();
       state.joinBlockedByLock = false;
+      state.lastWelcomedRoom = null;
       const nickname = (elNickInput.value || '').trim() || '젤리곰';
       const serverId = normalizeServerId(state.selectedServer);
       state.nickname = nickname;
@@ -2986,7 +3226,7 @@
         switch (msg.type) {
           case 'join_rejected': {
             state.joinBlockedByLock = true;
-            if (Array.isArray(msg.servers)) state.servers = msg.servers;
+            if (Array.isArray(msg.servers || msg.rooms)) state.servers = normalizeServerList(msg.servers || msg.rooms);
             cleanupSocket();
             clearStageEntities();
             state.lobbyOpen = true;
@@ -2995,68 +3235,111 @@
             break;
           }
 
-          case 'welcome': {
-            const changedStage = state.activeServer && state.activeServer !== msg.room;
+          case 'relay_welcome': {
+            if (hostEngine) hostEngine.stop();
             clearStageEntities();
             elChatLog.innerHTML = '';
+            state.lastWelcomedRoom = null;
 
-            state.myId = msg.playerId || null;
+            state.myId = msg.clientId || msg.senderId || null;
+            state.hostId = msg.hostId || null;
+            state.isHost = !!(msg.isHost || (state.myId && msg.hostId === state.myId));
+            state.roomPeers = Array.isArray(msg.peers) ? msg.peers : [];
             state.activeServer = msg.room || state.selectedServer;
             state.selectedServer = state.activeServer;
-            state.activeServerLabel = msg.serverLabel || getServerLabel(state.activeServer);
-            state.targetColor = msg.targetColor || null;
-            state.targetScaleLevel = msg.targetScaleLevel || null;
-            if (Array.isArray(msg.servers)) state.servers = msg.servers;
+            state.activeServerLabel = msg.roomLabel || getServerLabel(state.activeServer);
+            if (Array.isArray(msg.servers || msg.rooms)) state.servers = normalizeServerList(msg.servers || msg.rooms);
             if (Array.isArray(msg.users)) state.roomUsers = msg.users;
+            if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
 
-            applyPhaseData(msg);
-            if (Array.isArray(msg.players)) syncSnapshot(msg.players);
-
-            updateUiChrome();
-            renderPlayersList(true);
-            sendCurrentStateNow();
-            const notice = changedStage
-              ? `🎪 ${state.activeServerLabel}(#${state.activeServer})로 이동했습니다!`
-              : `🎪 ${state.activeServerLabel}(#${state.activeServer})에 입장했습니다!`;
-            appendChat('', notice, true);
-            showToast(notice);
+            if (state.isHost && hostEngine) {
+              hostEngine.startFresh({
+                roomId: state.activeServer,
+                roomLabel: state.activeServerLabel,
+                myId: state.myId,
+                peers: state.roomPeers,
+              });
+            } else {
+              updateUiChrome();
+              sendJson({
+                type: 'relay',
+                target: 'host',
+                payload: { type: 'request_sync' },
+              });
+            }
             break;
           }
 
-          case 'phase_update':
-          case 'ready_update':
-            applyPhaseData(msg);
-            if (msg.content) {
-              appendChat('', msg.content, true);
-              showToast(msg.content);
+          case 'peer_joined': {
+            if (msg.hostId !== undefined) state.hostId = msg.hostId;
+            if (Array.isArray(msg.peers)) state.roomPeers = msg.peers;
+            if (Array.isArray(msg.users)) state.roomUsers = msg.users;
+            if (state.isHost && hostEngine && msg.peer) {
+              hostEngine.onPeerJoined(msg.peer);
             }
-            updateUiChrome();
+            if (msg.clientType === 'chat' && msg.content) {
+              appendChat('', msg.content, true);
+            }
             renderPlayersList(true);
             break;
+          }
 
-          case 'vote_update':
-            applyPhaseData(msg);
-            if (msg.content) appendChat('', msg.content, true);
-            updateVoteCardsDom();
-            break;
-
-          case 'player_eaten':
-            if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
-            if (msg.content) {
+          case 'peer_left': {
+            if (msg.hostId !== undefined) state.hostId = msg.hostId;
+            if (Array.isArray(msg.peers)) state.roomPeers = msg.peers;
+            if (Array.isArray(msg.users)) state.roomUsers = msg.users;
+            const leftId = msg.clientId || msg.senderId;
+            if (state.isHost && hostEngine && leftId) {
+              hostEngine.onPeerLeft(leftId, msg.sender, msg.clientType);
+            } else if (msg.clientType === 'game' && leftId) {
+              state.avatars.delete(leftId);
+            }
+            if (msg.clientType === 'chat' && msg.content) {
               appendChat('', msg.content, true);
-              showToast(msg.content);
             }
-            if (msg.victimId === state.myId) {
-              state.myEatenUntilMs = msg.respawnAtMs || (serverNow() + 3000);
-              state.myShieldUntilMs = msg.shieldUntilMs || (serverNow() + 6500);
-              state.myEatenBy = msg.killerName || '상대방';
-              state.pendingRespawnReset = true;
+            renderPlayersList(true);
+            break;
+          }
+
+          case 'host_changed': {
+            const wasHost = state.isHost;
+            state.hostId = msg.hostId || null;
+            state.isHost = !!(state.myId && msg.hostId === state.myId);
+            if (Array.isArray(msg.peers)) state.roomPeers = msg.peers;
+            if (Array.isArray(msg.users)) state.roomUsers = msg.users;
+
+            if (!wasHost && state.isHost && hostEngine) {
+              hostEngine.takeOver({
+                roomId: state.activeServer,
+                roomLabel: state.activeServerLabel,
+                myId: state.myId,
+                peers: state.roomPeers,
+                cachedState: buildHostMigrationSnapshot(),
+                departedHostId: msg.previousHostId || null,
+              });
+              showToast('👑 방장 권한을 이어받았습니다!');
+              appendChat('', '👑 방장이 퇴장하여 방장 권한을 이어받았습니다.', true);
+            } else if (wasHost && !state.isHost && hostEngine) {
+              hostEngine.stop();
+            }
+            renderPlayersList(true);
+            break;
+          }
+
+          case 'relay': {
+            const inner = msg.payload;
+            if (!inner || typeof inner.type !== 'string') break;
+            if (state.isHost && hostEngine && hostEngine.active && CLIENT_TO_HOST_TYPES.has(inner.type)) {
+              hostEngine.handleClientMessage(msg.senderId, msg.sender, inner);
+            } else {
+              handleGameMessage(inner);
             }
             break;
+          }
 
           case 'room_list':
-            if (Array.isArray(msg.servers)) {
-              state.servers = msg.servers;
+            if (Array.isArray(msg.servers || msg.rooms)) {
+              state.servers = normalizeServerList(msg.servers || msg.rooms);
               renderServerList();
             }
             break;
@@ -3066,102 +3349,7 @@
               state.roomUsers = msg.users;
               renderPlayersList(true);
             }
-            break;
-
-          case 'room_goal':
-            state.targetColor = msg.targetColor || state.targetColor;
-            state.targetScaleLevel = msg.targetScaleLevel || state.targetScaleLevel;
-            renderPlayersList(true);
-            break;
-
-          case 'players_snapshot':
-            if (msg.room && state.activeServer && msg.room.toLowerCase() !== state.activeServer.toLowerCase()) return;
-            if (typeof msg.serverTimeMs === 'number') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
-            if (msg.phase && msg.phase !== state.phase) applyPhaseData(msg);
-            else {
-              if (typeof msg.readyCount === 'number') state.readyCount = msg.readyCount;
-              if (typeof msg.requiredMajority === 'number') state.requiredMajority = msg.requiredMajority;
-              if (Array.isArray(msg.readyPlayerIds)) {
-                state.readyPlayerIds = msg.readyPlayerIds;
-                state.myReady = !!(state.myId && msg.readyPlayerIds.includes(state.myId));
-              }
-              if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
-              if (msg.matchStartedAtMs !== undefined) state.matchStartedAtMs = msg.matchStartedAtMs;
-              if (msg.matchEndsAtMs !== undefined) state.matchEndsAtMs = msg.matchEndsAtMs;
-              if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
-              if (msg.survival !== undefined) state.survival = msg.survival;
-              if (msg.colorPaint !== undefined) state.colorPaint = msg.colorPaint;
-            }
-            if (Array.isArray(msg.players)) syncSnapshot(msg.players);
-            break;
-
-          case 'survival_respawn':
-            if (msg.content) {
-              appendChat('', msg.content, true);
-              showToast(msg.content);
-            }
-            if (msg.playerId === state.myId) {
-              state.survivalLocal.x = typeof msg.x === 'number' ? msg.x : 0;
-              state.survivalLocal.y = typeof msg.y === 'number' ? msg.y : 2.0;
-              state.survivalLocal.z = typeof msg.z === 'number' ? msg.z : 0;
-              state.survivalLocal.vy = 0;
-              state.survivalLocal.grounded = false;
-              state.survivalLocal.level = msg.scaleLevel || 1;
-              state.survivalLocal.scale = msg.scale || 2.0;
-              state.survivalLocal.respawnFlashUntilMs = serverNow() + 1800;
-            }
-            break;
-
-          case 'survival_eliminated':
-            if (msg.content) {
-              appendChat('', msg.content, true);
-              showToast(msg.content);
-            }
-            if (msg.playerId === state.myId) {
-              state.survivalLocal.alive = false;
-              state.survivalKeys.clear();
-            }
-            break;
-
-          case 'survival_jelly_eaten':
-            if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
-              state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: 'rgba(251, 191, 36, 0.9)' });
-            }
-            if (msg.playerId === state.myId && typeof msg.scaleLevel === 'number') {
-              state.survivalLocal.level = msg.scaleLevel;
-              if (typeof msg.scale === 'number') state.survivalLocal.scale = msg.scale;
-            }
-            if (msg.content) {
-              appendChat('', msg.content, true);
-              showToast(msg.content);
-            }
-            break;
-
-          case 'jelly_painted':
-            if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
-              const col = (typeof msg.r === 'number' && typeof msg.g === 'number' && typeof msg.b === 'number')
-                ? `rgba(${msg.r}, ${msg.g}, ${msg.b}, 0.92)`
-                : 'rgba(168, 85, 247, 0.9)';
-              state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now(), color: col });
-            }
-            break;
-
-          case 'jelly_eaten':
-            if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
-              state.eatRings.push({ x: msg.x, y: msg.y, z: msg.z, born: performance.now() });
-            }
-            break;
-
-          case 'player_cleared':
-            if (msg.content) {
-              appendChat('', msg.content, true);
-              showToast(msg.content);
-            }
-            break;
-
-          case 'player_left':
-            if (msg.playerId) state.avatars.delete(msg.playerId);
-            if (msg.content) appendChat('', msg.content, true);
+            if (Array.isArray(msg.peers)) state.roomPeers = msg.peers;
             break;
 
           case 'chat':
@@ -3187,6 +3375,10 @@
 
           case 'error':
             if (msg.content) showToast(`⚠️ ${msg.content}`);
+            break;
+
+          default:
+            handleGameMessage(msg);
             break;
         }
       });
@@ -3320,7 +3512,6 @@
     }, 3500);
 
     void syncServerTimeViaApi();
-    void loadModesFromApi();
     void refreshRoomsFromApi();
     updateUiChrome();
 
@@ -3335,7 +3526,7 @@
       if (state.phase === 'playing' && state.selectedModeId === 'survival') {
         const sl = state.survivalLocal;
         state.lastSendAt = performance.now();
-        sendJson({
+        sendGameToHost({
           type: 'state',
           x: sl.x, y: sl.y, z: sl.z,
           yaw: sl.yaw,
@@ -3345,7 +3536,7 @@
           anim: sl.anim || 'idle',
           score: 0,
           cleared: false,
-        });
+        }, { dropIfBusy: true });
         return;
       }
 
@@ -3358,7 +3549,7 @@
       const isPaint = state.phase === 'playing' && state.selectedModeId === 'color_paint';
       const rc = (isPaint && state.myAssignedColor) ? state.myAssignedColor : (status.renderedColor || { r: 255, g: 255, b: 255 });
       state.lastSendAt = performance.now();
-      sendJson({
+      sendGameToHost({
         type: 'state',
         x: pos.x, y: pos.y, z: pos.z,
         yaw: cameraCapture.hasPlayerYaw ? cameraCapture.playerYaw : state.fallbackYaw,
@@ -3368,7 +3559,7 @@
         anim,
         score: isPaint ? (state.myPaintCount * 100) : (status.score || 0),
         cleared: status.outcome === 2,
-      });
+      }, { dropIfBusy: true });
     }
 
     function getModeDurationSec(modeId) {
@@ -3494,7 +3685,7 @@
         // Fall check -> only triggers when player plunges into the milk sea death zone below (y <= -12.5)
         if (sl.y <= floorY - 12.5 && nowMs - sl.fallSentAtMs > 1500) {
           sl.fallSentAtMs = nowMs;
-          sendJson({ type: 'survival_fall' });
+          sendGameToHost({ type: 'survival_fall' });
         }
 
         // Static jelly eat check (cannot eat falling jellies or jellies on gone tiles)
@@ -3507,7 +3698,7 @@
           const dz = sl.z - j.z;
           const dy = Math.abs(sl.y - j.y);
           if (dy <= 3.5 && (dx * dx + dz * dz) <= eatRSq) {
-            sendJson({ type: 'survival_eat_jelly', jellyId: j.id });
+            sendGameToHost({ type: 'survival_eat_jelly', jellyId: j.id });
           }
         }
       }
@@ -3603,18 +3794,18 @@
       if (state.connected) {
         if ((state.prevScreen >= 8 && screen === 7) || (state.prevScore > 0 && status.score === 0)) {
           state.clearSent = false;
-          sendJson({ type: 'restart' });
+          sendGameToHost({ type: 'restart' });
         }
 
         if (state.prevScore >= 0 && status.score > state.prevScore && screen >= 8) {
-          sendJson({ type: 'jelly_eat', x: pos.x, y: pos.y, z: pos.z });
+          sendGameToHost({ type: 'jelly_eat', x: pos.x, y: pos.y, z: pos.z });
         }
         state.prevScore = status.score;
 
         if (status.outcome === 2 && !state.clearSent && state.phase === 'playing' && state.selectedModeId === 'classic') {
           state.clearSent = true;
           const clearSec = state.matchStartedAtMs ? Math.max(1, (serverNow() - state.matchStartedAtMs) / 1000) : 1;
-          sendJson({ type: 'cleared', stars: status.stars || 2, clearTime: clearSec });
+          sendGameToHost({ type: 'cleared', stars: status.stars || 2, clearTime: clearSec });
         }
 
         if (state.prevPos) {
