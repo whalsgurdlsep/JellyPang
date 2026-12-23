@@ -721,6 +721,18 @@ export class PlayerMotor {
     return this.position;
   }
 
+  setPosition(position: Vec3): void {
+    this.position = { ...position };
+  }
+
+  applyVerticalImpulse(vy: number): void {
+    if (vy > this.verticalSpeed) {
+      this.verticalSpeed = vy;
+      this.grounded = false;
+      this.mode = MoveMode.Jump;
+    }
+  }
+
   getRotation(): Quat {
     return this.rotation;
   }

@@ -111,6 +111,7 @@ export interface RemoteAvatarHint {
   cz: number;
   cyaw: number;
   cscale: number;
+  scaleLevel: number;
   cr: number;
   cg: number;
   cb: number;
@@ -128,9 +129,18 @@ export interface SurvivalCameraOutput {
   valid: boolean;
 }
 
+export interface LocalBumpState {
+  vx: number;
+  vz: number;
+  decay: number;
+  stunUntilMs: number;
+  pendingHopVy: number;
+}
+
 export interface MultiplayerSyncState {
   connected: boolean;
   isHost: boolean;
+  myId: string | null;
   phase: string;
   selectedModeId: string | null;
   matchEndsAtMs: number | null;
@@ -141,6 +151,7 @@ export interface MultiplayerSyncState {
   targetScaleLevel: number | null;
   myAssignedColor: RgbColor | null;
   myEatenUntilMs: number;
+  myShieldUntilMs: number;
   baseMoveSpeed: number;
   survival: SurvivalServerState | null;
   survivalLocal: SurvivalLocalState | null;
@@ -201,6 +212,7 @@ export interface SceneContext {
   childModel: Mat4;
   gravity: Vec3;
   cameraState: CameraState;
+  localBump: LocalBumpState;
   sceneTime: number;
   legacyHideOriginalJellies: boolean;
   legacySuspendWorldRender: boolean;

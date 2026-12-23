@@ -170,6 +170,24 @@ export class Game {
     this.cameraVelocity = { x: 0, y: 0, z: 0 };
   }
 
+  nudgePlayer(dx: number, dz: number, seconds: number): void {
+    if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return;
+    const dt = Math.max(0.001, Math.min(0.1, seconds));
+    const result = this.world.movePlayer({ x: dx, y: 0, z: dz }, dt, true);
+    this.motor.setPosition(result.position);
+  }
+
+  applyBounceImpulse(dx: number, dz: number, hopVy: number, seconds: number): void {
+    const dt = Math.max(0.001, Math.min(0.1, seconds));
+    if (hopVy > 0) {
+      this.motor.applyVerticalImpulse(hopVy);
+    }
+    if (Math.abs(dx) >= 1e-6 || Math.abs(dz) >= 1e-6) {
+      const result = this.world.movePlayer({ x: dx, y: 0, z: dz }, dt, false);
+      this.motor.setPosition(result.position);
+    }
+  }
+
   placeAtScale(): void {
     const center = worldVector(this.scene.scaleTrigger.boundsCenter);
     this.placePlayer({ x: center.x, y: center.y + 4, z: center.z });

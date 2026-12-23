@@ -568,12 +568,20 @@ async function bootstrap(): Promise<void> {
     childModel,
     gravity,
     cameraState,
+    localBump: {
+      vx: 0,
+      vz: 0,
+      decay: 7.2,
+      stunUntilMs: 0,
+      pendingHopVy: 0,
+    },
     sceneTime: 0,
     legacyHideOriginalJellies: false,
     legacySuspendWorldRender: false,
     mp: {
       connected: false,
       isHost: false,
+      myId: null,
       phase: 'waiting',
       selectedModeId: null,
       matchEndsAtMs: null,
@@ -584,6 +592,7 @@ async function bootstrap(): Promise<void> {
       targetScaleLevel: null,
       myAssignedColor: null,
       myEatenUntilMs: 0,
+      myShieldUntilMs: 0,
       baseMoveSpeed: 14,
       survival: null,
       survivalLocal: null,
@@ -607,6 +616,93 @@ async function bootstrap(): Promise<void> {
 
   const sceneManager = new SceneManager(sceneContext);
   let postRenderHook: (() => void) | null = null;
+  let backgroundTickHook: ((dt: number) => void) | null = null;
+  let lastBgSimMs = performance.now();
+  const emptyKeySet = new Set<string>();
+
+  const stepBackgroundSimulation = () => {
+    if (!document.hidden || !sceneContext.mp.connected || restarting) return;
+    const now = performance.now();
+    const rawSeconds = Math.min(0.1, Math.max(0.001, (now - lastBgSimMs) / 1000));
+    lastBgSimMs = now;
+    prevTimestamp = now;
+
+    // Advance UI loading transition if user tabbed out right after pressing START
+    const gState = game.getSession().getState();
+    const command = ui.update(
+      {
+        point: { x: 0, y: 0 },
+        anyPressed: false,
+        backPressed: false,
+        menuPressed: false,
+        pointerDown: false,
+        focused: false,
+      },
+      rawSeconds,
+      gState.outcome === Outcome.Failing
+    );
+
+    const width = Math.max(1, canvas.width || 1280);
+    const height = Math.max(1, canvas.height || 720);
+    const fit = canvasViewportFit(width, height);
+    const canvasScale: Vec2 = { x: fit.size.x / width, y: fit.size.y / height };
+
+    sceneManager.stepSimulationOnly({
+      now,
+      rawSeconds,
+      width,
+      height,
+      renderWidth: currentRenderWidth || width,
+      renderHeight: currentRenderHeight || height,
+      canvasScale,
+      heldKeys: emptyKeySet,
+      pressedKeys: emptyKeySet,
+      lastHorizDir: 0,
+      lastVertDir: 0,
+      command,
+      restarting,
+      orthographic,
+      previewLens,
+    });
+
+    if (backgroundTickHook) {
+      try {
+        backgroundTickHook(rawSeconds);
+      } catch {
+        // Ignore bridge background hook errors
+      }
+    }
+  };
+
+  // Keep multiplayer physics stepping at 20Hz even when a player or Host starts/plays in a background tab
+  try {
+    const bgWorkerBlob = new Blob(['setInterval(() => postMessage(0), 50);'], {
+      type: 'application/javascript',
+    });
+    const bgWorkerUrl = URL.createObjectURL(bgWorkerBlob);
+    const bgWorker = new Worker(bgWorkerUrl);
+    bgWorker.onmessage = () => {
+      if (document.hidden && sceneContext.mp.connected) {
+        stepBackgroundSimulation();
+      }
+    };
+    window.addEventListener('beforeunload', () => {
+      bgWorker.terminate();
+      URL.revokeObjectURL(bgWorkerUrl);
+    });
+  } catch {
+    setInterval(() => {
+      if (document.hidden && sceneContext.mp.connected) {
+        stepBackgroundSimulation();
+      }
+    }, 50);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    const now = performance.now();
+    lastBgSimMs = now;
+    prevTimestamp = now;
+  });
 
   const frameLoop = (now: number) => {
     if (contextLost || renderer.gl.isContextLost()) {
@@ -615,6 +711,7 @@ async function bootstrap(): Promise<void> {
     }
     const rawSeconds = Math.min(0.1, Math.max(0, (now - prevTimestamp) / 1000));
     prevTimestamp = now;
+    lastBgSimMs = now;
     const tGameStart = performance.now();
 
     resizeCanvas();
@@ -745,12 +842,40 @@ async function bootstrap(): Promise<void> {
     },
     getActiveScene: () => sceneManager.getActiveSceneId(),
     getSceneList: () => sceneManager.listScenes(),
-    syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => sceneManager.syncMultiplayer(mp),
+    syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => {
+      sceneManager.syncMultiplayer(mp);
+      // If match starts or world resets while tab is hidden, initialize scene & physics immediately
+      if (
+        document.hidden &&
+        sceneContext.mp.connected &&
+        (sceneManager.resolveDesiredSceneId() !== sceneManager.getActiveSceneId() ||
+          (sceneContext.mp.worldMatchId !== null &&
+            sceneContext.preparedWorldMatchId !== sceneContext.mp.worldMatchId))
+      ) {
+        stepBackgroundSimulation();
+      }
+    },
     getSurvivalCamera: () => sceneManager.getSurvivalCamera(),
     isMenuOpen: () => isMenuOverlayScreen(ui.getScreen()),
     supportsNativeRemoteBears: true,
     setPostRenderHook: (fn: (() => void) | null) => {
       postRenderHook = typeof fn === 'function' ? fn : null;
+    },
+    setBackgroundTickHook: (fn: ((dt: number) => void) | null) => {
+      backgroundTickHook = typeof fn === 'function' ? fn : null;
+    },
+    applyPlayerBump: (vx: number, vz: number, stunMs: number, hopVy = 0, decay = 7.2) => {
+      sceneContext.localBump.vx = Number.isFinite(vx) ? vx : 0;
+      sceneContext.localBump.vz = Number.isFinite(vz) ? vz : 0;
+      sceneContext.localBump.decay = Number.isFinite(decay) && decay > 0 ? decay : 7.2;
+      sceneContext.localBump.stunUntilMs = performance.now() + Math.max(0, Number(stunMs) || 0);
+      sceneContext.localBump.pendingHopVy = Math.max(0, Number(hopVy) || 0);
+    },
+    clearPlayerBump: () => {
+      sceneContext.localBump.vx = 0;
+      sceneContext.localBump.vz = 0;
+      sceneContext.localBump.stunUntilMs = 0;
+      sceneContext.localBump.pendingHopVy = 0;
     },
     exportWorldJellies: (expectedMatchId?: number | null) => {
       if (expectedMatchId != null && sceneContext.preparedWorldMatchId !== expectedMatchId) {

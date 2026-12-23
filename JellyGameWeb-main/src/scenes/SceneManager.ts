@@ -81,6 +81,11 @@ export class SceneManager {
     return timing;
   }
 
+  stepSimulationOnly(frameInput: SceneFrameInput): SceneFrameTiming {
+    this.switchTo(this.resolveDesiredSceneId());
+    return this.activeScene.update(this.ctx, frameInput);
+  }
+
   getActiveSceneId(): SceneId {
     return this.activeScene.id;
   }

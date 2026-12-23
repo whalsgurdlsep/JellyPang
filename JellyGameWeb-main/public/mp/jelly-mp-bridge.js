@@ -1886,12 +1886,35 @@
       }
     }
 
+    let bgTickHookRegistered = false;
+
+    function ensureBackgroundTickHook() {
+      if (bgTickHookRegistered) return;
+      const dbg = window.__jellyDebug;
+      if (!dbg || typeof dbg.setBackgroundTickHook !== 'function') return;
+      bgTickHookRegistered = true;
+      dbg.setBackgroundTickHook((dt) => {
+        if (!state.connected) return;
+        const lerp = 1 - Math.exp(-18 * dt);
+        for (const av of state.avatars.values()) {
+          av.cx += (av.tx - av.cx) * lerp;
+          av.cy += (av.ty - av.cy) * lerp;
+          av.cz += (av.tz - av.cz) * lerp;
+          av.cscale += (av.tscale - av.cscale) * lerp;
+        }
+        syncMultiplayerToEngine();
+        sendCurrentStateNow(true);
+      });
+    }
+
     function syncMultiplayerToEngine() {
       if (!hasSceneManagerApi()) return;
+      ensureBackgroundTickHook();
       try {
         window.__jellyDebug.syncMultiplayer({
           connected: state.connected,
           isHost: state.isHost,
+          myId: state.myId,
           phase: state.phase,
           selectedModeId: state.selectedModeId,
           matchEndsAtMs: state.matchEndsAtMs,
@@ -1902,6 +1925,7 @@
           targetScaleLevel: state.targetScaleLevel,
           myAssignedColor: state.myAssignedColor,
           myEatenUntilMs: state.myEatenUntilMs,
+          myShieldUntilMs: state.myShieldUntilMs,
           baseMoveSpeed: state.baseMoveSpeed,
           survival: state.survival,
           survivalLocal: state.survivalLocal,
@@ -1912,6 +1936,7 @@
             cz: av.cz,
             cyaw: av.cyaw,
             cscale: av.cscale,
+            scaleLevel: av.scaleLevel || 1,
             cr: av.cr,
             cg: av.cg,
             cb: av.cb,
@@ -3186,12 +3211,52 @@
           if (Array.isArray(msg.players)) syncSnapshot(msg.players);
           break;
 
+        case 'player_bump': {
+          if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') {
+            state.eatRings.push({
+              x: msg.x,
+              y: msg.y,
+              z: msg.z,
+              born: performance.now(),
+              color: 'rgba(255, 195, 230, 0.96)',
+            });
+          }
+          let myVx = null;
+          let myVz = null;
+          let myStun = 0;
+          let myHop = 0;
+          if (msg.aId === state.myId) {
+            myVx = msg.aVx;
+            myVz = msg.aVz;
+            myStun = msg.aStunMs || 200;
+            myHop = msg.aHop || 0;
+          } else if (msg.bId === state.myId) {
+            myVx = msg.bVx;
+            myVz = msg.bVz;
+            myStun = msg.bStunMs || 200;
+            myHop = msg.bHop || 0;
+          }
+          if (myVx !== null && myVz !== null) {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.applyPlayerBump === 'function') {
+              try {
+                dbg.applyPlayerBump(myVx, myVz, myStun, myHop, msg.decay || 7.2);
+              } catch (_) { /* ignore */ }
+            }
+          }
+          break;
+        }
+
         case 'survival_respawn':
           if (msg.content) {
             appendChat('', msg.content, true);
             showToast(msg.content);
           }
           if (msg.playerId === state.myId) {
+            const dbg = window.__jellyDebug;
+            if (dbg && typeof dbg.clearPlayerBump === 'function') {
+              try { dbg.clearPlayerBump(); } catch (_) { /* ignore */ }
+            }
             state.survivalLocal.x = typeof msg.x === 'number' ? msg.x : 0;
             state.survivalLocal.y = typeof msg.y === 'number' ? msg.y : 2.0;
             state.survivalLocal.z = typeof msg.z === 'number' ? msg.z : 0;
@@ -3589,6 +3654,14 @@
           state.reconnectAttempts = 0;
           connectToSelectedServer();
         } else if (state.connected) {
+          // If Host simulated a mid-air fall while our tab was backgrounded, adopt the Host's lower Y
+          if (state.phase === 'playing' && state.selectedModeId === 'survival' && state.myId) {
+            const me = state.players.find((pl) => pl.id === state.myId);
+            if (me && me.alive !== false && typeof me.y === 'number' && me.y < state.survivalLocal.y - 0.5) {
+              state.survivalLocal.y = me.y;
+              state.survivalLocal.grounded = false;
+            }
+          }
           sendCurrentStateNow();
         }
       }
@@ -3615,7 +3688,7 @@
     // ============================================================================
     let prevLoopMs = performance.now();
 
-    function sendCurrentStateNow() {
+    function sendCurrentStateNow(fromBgPhysics = false) {
       if (!state.connected) return;
       // Mode 3 (Survival) sends local survival arena character state
       if (state.phase === 'playing' && state.selectedModeId === 'survival') {
@@ -3631,6 +3704,8 @@
           anim: sl.anim || 'idle',
           score: 0,
           cleared: false,
+          bg: !!document.hidden,
+          bgPhysics: fromBgPhysics === true,
         }, { dropIfBusy: true });
         return;
       }
@@ -3654,6 +3729,8 @@
         anim,
         score: isPaint ? (state.myPaintCount * 100) : (status.score || 0),
         cleared: status.outcome === 2,
+        bg: !!document.hidden,
+        bgPhysics: fromBgPhysics === true,
       }, { dropIfBusy: true });
     }
 

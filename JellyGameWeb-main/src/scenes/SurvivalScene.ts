@@ -61,14 +61,19 @@ export class SurvivalScene implements IGameScene {
       const floorY = sv.floorY || 0;
 
       if (sl.alive) {
+        const bump = ctx.localBump;
+        const bumpStunned = bump.stunUntilMs > input.now;
+
         let ax = 0;
         let az = 0;
-        if (input.heldKeys.has('KeyW') || input.heldKeys.has('ArrowUp')) az += 1;
-        if (input.heldKeys.has('KeyS') || input.heldKeys.has('ArrowDown')) az -= 1;
-        if (input.heldKeys.has('KeyA') || input.heldKeys.has('ArrowLeft')) ax -= 1;
-        if (input.heldKeys.has('KeyD') || input.heldKeys.has('ArrowRight')) ax += 1;
-        if (ax === 0 && touch.axisX !== 0) ax = touch.axisX;
-        if (az === 0 && touch.axisY !== 0) az = touch.axisY;
+        if (!bumpStunned) {
+          if (input.heldKeys.has('KeyW') || input.heldKeys.has('ArrowUp')) az += 1;
+          if (input.heldKeys.has('KeyS') || input.heldKeys.has('ArrowDown')) az -= 1;
+          if (input.heldKeys.has('KeyA') || input.heldKeys.has('ArrowLeft')) ax -= 1;
+          if (input.heldKeys.has('KeyD') || input.heldKeys.has('ArrowRight')) ax += 1;
+          if (ax === 0 && touch.axisX !== 0) ax = touch.axisX;
+          if (az === 0 && touch.axisY !== 0) az = touch.axisY;
+        }
 
         const len = Math.hypot(ax, az);
         const speed = 15.0;
@@ -83,8 +88,79 @@ export class SurvivalScene implements IGameScene {
           sl.yaw = Math.atan2(wx, wz) + Math.PI;
         }
 
+        // Apply cartoon jelly bounce impulse (controls locked during stun)
+        if (bump.pendingHopVy > 0) {
+          sl.vy = Math.max(sl.vy, bump.pendingHopVy);
+          sl.grounded = false;
+          bump.pendingHopVy = 0;
+        }
+        if (Math.hypot(bump.vx, bump.vz) > 0.12) {
+          sl.x += bump.vx * dt;
+          sl.z += bump.vz * dt;
+          const d = Math.exp(-Math.max(2, bump.decay || 7.8) * dt);
+          bump.vx *= d;
+          bump.vz *= d;
+          if (Math.hypot(bump.vx, bump.vz) <= 0.12) {
+            bump.vx = 0;
+            bump.vz = 0;
+          }
+        } else if (!bumpStunned) {
+          // Soft anti-clipping separation between bounces
+          const avatars = ctx.mp.avatars;
+          if (avatars && avatars.length > 0) {
+            const myScale = Math.max(1.5, sl.scale || 2);
+            const myRadius = Math.max(0.7, myScale * 0.4);
+            const myId = ctx.mp.myId || '';
+            let pushX = 0;
+            let pushZ = 0;
+            for (let i = 0; i < avatars.length; i++) {
+              const av = avatars[i];
+              if (!av.alive) continue;
+              const avScale = Math.max(1.5, av.cscale || 2);
+              const maxVert = Math.max(1.8, Math.max(myScale, avScale) * 0.9);
+              if (Math.abs(sl.y - av.cy) > maxVert) continue;
+              const dx = sl.x - av.cx;
+              const dz = sl.z - av.cz;
+              const minDist = myRadius + Math.max(0.7, avScale * 0.4);
+              const distSq = dx * dx + dz * dz;
+              if (distSq >= minDist * minDist) continue;
+              let nx: number;
+              let nz: number;
+              let dist: number;
+              if (distSq > 1e-6) {
+                dist = Math.sqrt(distSq);
+                nx = dx / dist;
+                nz = dz / dist;
+              } else {
+                dist = 0;
+                const sign = myId < av.id ? -1 : 1;
+                nx = sign * 0.7071;
+                nz = -sign * 0.7071;
+              }
+              const overlap = minDist - dist;
+              if (overlap <= 0.15) continue;
+              const ratio = Math.min(2.0, Math.max(0.45, Math.pow(avScale / myScale, 0.8)));
+              const step = Math.min(overlap * 0.35 * ratio, 4.0 * ratio * dt);
+              pushX += nx * step;
+              pushZ += nz * step;
+            }
+            const pushMag = Math.hypot(pushX, pushZ);
+            if (pushMag > 1e-5) {
+              const maxStep = Math.min(0.24, 4.8 * dt);
+              if (pushMag > maxStep) {
+                const s = maxStep / pushMag;
+                pushX *= s;
+                pushZ *= s;
+              }
+              sl.x += pushX;
+              sl.z += pushZ;
+            }
+          }
+        }
+
         const wantJump =
-          input.heldKeys.has('Space') || input.pressedKeys.has('Space') || touch.jumpPressed;
+          !bumpStunned &&
+          (input.heldKeys.has('Space') || input.pressedKeys.has('Space') || touch.jumpPressed);
         if (wantJump && sl.grounded) {
           sl.vy = 13.0;
           sl.grounded = false;

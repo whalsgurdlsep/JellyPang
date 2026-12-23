@@ -345,6 +345,9 @@
 
       this.active = false;
       this.tickTimer = null;
+      this.tickWorker = null;
+      this.tickWorkerUrl = null;
+      this.lastTickMs = 0;
       this.myId = null;
       this.roomId = '';
       this.roomLabel = '';
@@ -384,6 +387,7 @@
         winnerName: null,
         survival: null,
         colorPaint: null,
+        bumpCooldowns: new Map(),
       };
     }
 
@@ -413,6 +417,11 @@
         alive: true,
         survivalJelliesEaten: 0,
         lastFallHandledAtMs: 0,
+        lastStateAtMs: 0,
+        isBackground: false,
+        survivalAirSinceMs: 0,
+        survivalHostFallActive: false,
+        survivalHostVy: 0,
         paintCount: 0,
         assignedR: null,
         assignedG: null,
@@ -595,16 +604,68 @@
 
     stop() {
       this.active = false;
+      this.lastTickMs = 0;
       if (this.tickTimer) {
         clearInterval(this.tickTimer);
         this.tickTimer = null;
+      }
+      if (this.tickWorker) {
+        try { this.tickWorker.terminate(); } catch (_) { /* ignore */ }
+        this.tickWorker = null;
+      }
+      if (this.tickWorkerUrl) {
+        try { URL.revokeObjectURL(this.tickWorkerUrl); } catch (_) { /* ignore */ }
+        this.tickWorkerUrl = null;
       }
       this.players.clear();
       this.lastMetaJson = '';
     }
 
     _startTickLoop() {
-      if (this.tickTimer) clearInterval(this.tickTimer);
+      if (this.tickTimer) {
+        clearInterval(this.tickTimer);
+        this.tickTimer = null;
+      }
+      if (this.tickWorker) {
+        try { this.tickWorker.terminate(); } catch (_) { /* ignore */ }
+        this.tickWorker = null;
+      }
+      if (this.tickWorkerUrl) {
+        try { URL.revokeObjectURL(this.tickWorkerUrl); } catch (_) { /* ignore */ }
+        this.tickWorkerUrl = null;
+      }
+      this.lastTickMs = this._now();
+
+      // Use a Web Worker timer when available so background host tabs keep ticking at 20Hz
+      if (typeof Worker === 'function' && typeof Blob === 'function' && typeof URL === 'function' && typeof URL.createObjectURL === 'function') {
+        try {
+          const blob = new Blob([`setInterval(() => postMessage(0), ${SYNC_INTERVAL_MS});`], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          const worker = new Worker(url);
+          worker.onmessage = () => {
+            if (!this.active) return;
+            this._tick();
+          };
+          worker.onerror = () => {
+            if (this.tickWorker === worker) {
+              try { worker.terminate(); } catch (_) { /* ignore */ }
+              this.tickWorker = null;
+            }
+            if (this.active && !this.tickTimer) {
+              this.tickTimer = setInterval(() => {
+                if (!this.active) return;
+                this._tick();
+              }, SYNC_INTERVAL_MS);
+            }
+          };
+          this.tickWorker = worker;
+          this.tickWorkerUrl = url;
+          return;
+        } catch (_) {
+          // Fall back to standard setInterval below
+        }
+      }
+
       this.tickTimer = setInterval(() => {
         if (!this.active) return;
         this._tick();
@@ -816,6 +877,10 @@
     }
 
     _handleState(p, payload, nowMs) {
+      if (typeof payload.bg === 'boolean') {
+        p.isBackground = payload.bg;
+      }
+
       if (this.room.phase === 'playing' && this.room.selectedModeId === 'eat_battle' && p.eatenUntilMs > nowMs) {
         return;
       }
@@ -831,12 +896,23 @@
 
       if (isSurvivalPlaying) {
         const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+        const isBg = payload.bg === true;
+        const bgPhysics = payload.bgPhysics === true;
+        p.isBackground = isBg;
+        if (isBg && !bgPhysics) {
+          // Background tab's rAF physics is paused; do not let stale y=0 overwrite host-simulated fall
+          return;
+        }
         if (sinceStart < 2500 && Number(payload.y) < -14) return;
+        p.lastStateAtMs = nowMs;
+        const nextY = clamp(Number(payload.y) || 0, -120, 200);
         p.x = clamp(Number(payload.x) || 0, -500, 500);
-        p.y = clamp(Number(payload.y) || 0, -120, 200);
+        if (!p.survivalHostFallActive || nextY <= p.y + 1.0) {
+          p.y = nextY;
+        }
         p.z = clamp(Number(payload.z) || 0, -500, 500);
         p.yaw = Number(payload.yaw) || 0;
-        p.anim = anim;
+        p.anim = p.survivalHostFallActive ? 'jump' : anim;
         p.r = clamp(Math.round(Number(payload.r) || 255), 0, 255);
         p.g = clamp(Math.round(Number(payload.g) || 255), 0, 255);
         p.b = clamp(Math.round(Number(payload.b) || 255), 0, 255);
@@ -1072,6 +1148,8 @@
     // --------------------------------------------------------------------------
     _tick() {
       const nowMs = this._now();
+      const dt = this.lastTickMs > 0 ? clamp((nowMs - this.lastTickMs) / 1000, 0.001, 0.25) : 0.05;
+      this.lastTickMs = nowMs;
 
       if (this.players.size === 0) {
         if (this.room.phase !== 'waiting' || this.room.phaseEndsAtMs !== null) {
@@ -1106,11 +1184,17 @@
           const eatEvts = this._processEatBattleCollisions(nowMs);
           for (const e of eatEvts) this._emitToAll(e, { includeChat: true });
         } else if (this.room.selectedModeId === 'survival') {
-          const svEvts = this._processSurvivalTick(nowMs);
+          const svEvts = this._processSurvivalTick(nowMs, dt);
           for (const e of svEvts) this._emitToAll(e);
         } else if (this.room.selectedModeId === 'color_paint') {
           const cpEvts = this._processColorPaintTick(nowMs);
           for (const e of cpEvts) this._emitToAll(e);
+        }
+
+        // Authoritative cartoon jelly player-to-player bounce across all modes (skips Mode 2 edible pairs)
+        if (this.room.phase === 'playing' && this.players.size >= 2) {
+          const bumpEvts = this._processPlayerBumpCollisions(nowMs);
+          for (const be of bumpEvts) this._emitToAll(be);
         }
 
         // Check match time-up
@@ -1148,6 +1232,7 @@
       this.room.winnerName = null;
       this.room.survival = null;
       this.room.colorPaint = null;
+      if (this.room.bumpCooldowns) this.room.bumpCooldowns.clear();
 
       for (const p of this.players.values()) {
         p.isReady = false;
@@ -1231,6 +1316,7 @@
       this.room.winnerName = null;
       this.room.survival = null;
       this.room.colorPaint = null;
+      if (this.room.bumpCooldowns) this.room.bumpCooldowns.clear();
 
       let durationMs = MATCH_DURATION_MS;
       if (this.room.selectedModeId === 'survival') durationMs = SURVIVAL_DURATION_MS;
@@ -1288,6 +1374,111 @@
         ? `🏁 시간 종료! 🏆 우승: ${top.name}`
         : '🏁 라운드가 종료되었습니다!';
       this._emitToAll(this._buildPhasePayload(nowMs, msg), { includeChat: true });
+    }
+
+    // --------------------------------------------------------------------------
+    // All Modes: Cartoon Jelly Player-to-Player Bounce (Mode 2 edible exception)
+    // --------------------------------------------------------------------------
+    _processPlayerBumpCollisions(nowMs) {
+      const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+      // Short spawn grace so players spawning at the exact same coordinate do not explode on frame 0
+      if (sinceStart < 1000) return [];
+
+      const events = [];
+      const list = Array.from(this.players.values());
+      const modeId = this.room.selectedModeId;
+      const isEatBattle = modeId === 'eat_battle';
+      const isSurvival = modeId === 'survival';
+      if (!this.room.bumpCooldowns) this.room.bumpCooldowns = new Map();
+      const cooldowns = this.room.bumpCooldowns;
+
+      const baseSpeed = isSurvival ? 15.0 : 19.5;
+      const decay = isSurvival ? 7.8 : 7.2;
+      const baseStunMs = isSurvival ? 200 : 220;
+      const baseHop = isSurvival ? 4.8 : 5.6;
+
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (!a.alive) continue;
+        if (isEatBattle && a.eatenUntilMs > nowMs) continue;
+
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          if (!b.alive) continue;
+          if (isEatBattle && b.eatenUntilMs > nowMs) continue;
+
+          // Mode 2 exception: skip bounce whenever either player can eat the other
+          if (isEatBattle) {
+            const aBigger = (a.scaleLevel > b.scaleLevel) || (a.scale >= b.scale * 1.12);
+            const bBigger = (b.scaleLevel > a.scaleLevel) || (b.scale >= a.scale * 1.12);
+            if ((aBigger && b.shieldUntilMs <= nowMs) || (bBigger && a.shieldUntilMs <= nowMs)) {
+              continue;
+            }
+          }
+
+          const aScale = Math.max(1.5, a.scale || 2);
+          const bScale = Math.max(1.5, b.scale || 2);
+          const maxVert = Math.max(2.2, Math.max(aScale, bScale) * 1.0);
+          if (Math.abs(a.y - b.y) > maxVert) continue;
+
+          const rA = Math.max(0.85, aScale * 0.48);
+          const rB = Math.max(0.85, bScale * 0.48);
+          const minDist = rA + rB;
+          const dx = a.x - b.x;
+          const dz = a.z - b.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq > minDist * minDist) continue;
+
+          const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+          const lastAt = cooldowns.get(pairKey) || 0;
+          if (nowMs - lastAt < 460) continue;
+          cooldowns.set(pairKey, nowMs);
+
+          let nx;
+          let nz;
+          if (distSq > 1e-5) {
+            const dist = Math.sqrt(distSq);
+            nx = dx / dist;
+            nz = dz / dist;
+          } else {
+            const sign = a.id < b.id ? -1 : 1;
+            nx = sign * 0.7071;
+            nz = -sign * 0.7071;
+          }
+
+          // Smaller bear bounces further & gets stunned slightly longer; bigger bear barely budges
+          const ratioA = clamp(Math.pow(bScale / aScale, 0.8), 0.45, 2.0);
+          const ratioB = clamp(Math.pow(aScale / bScale, 0.8), 0.45, 2.0);
+
+          const speedA = baseSpeed * ratioA;
+          const speedB = baseSpeed * ratioB;
+          const stunA = Math.round(clamp(baseStunMs * Math.pow(ratioA, 0.55), 120, 340));
+          const stunB = Math.round(clamp(baseStunMs * Math.pow(ratioB, 0.55), 120, 340));
+          const hopA = round2(clamp(baseHop * Math.pow(ratioA, 0.45), 2.8, 8.0));
+          const hopB = round2(clamp(baseHop * Math.pow(ratioB, 0.45), 2.8, 8.0));
+
+          events.push({
+            type: 'player_bump',
+            serverTimeMs: nowMs,
+            aId: a.id,
+            aVx: round2(nx * speedA),
+            aVz: round2(nz * speedA),
+            aStunMs: stunA,
+            aHop: hopA,
+            bId: b.id,
+            bVx: round2(-nx * speedB),
+            bVz: round2(-nz * speedB),
+            bStunMs: stunB,
+            bHop: hopB,
+            decay,
+            x: round2((a.x + b.x) * 0.5),
+            y: round2((a.y + b.y) * 0.5 + 0.6),
+            z: round2((a.z + b.z) * 0.5),
+          });
+        }
+      }
+
+      return events;
     }
 
     // --------------------------------------------------------------------------
@@ -1392,6 +1583,13 @@
         p.scale = SURVIVAL_SCALES[0];
         p.alive = true;
         p.survivalJelliesEaten = 0;
+        if (p.id === this.myId && typeof document !== 'undefined' && document.hidden === true) {
+          p.isBackground = true;
+        }
+        p.lastStateAtMs = p.isBackground ? 0 : nowMs;
+        p.survivalAirSinceMs = 0;
+        p.survivalHostFallActive = false;
+        p.survivalHostVy = 0;
         p.score = 0;
         idx++;
       }
@@ -1431,7 +1629,7 @@
       };
     }
 
-    _processSurvivalTick(nowMs) {
+    _processSurvivalTick(nowMs, dt = 0.05) {
       const sv = this.room.survival;
       if (!sv) return [];
       const events = [];
@@ -1496,10 +1694,49 @@
         sv.waveInProgress = true;
       }
 
-      // Proximity jelly eat + backup fall check
+      // Proximity jelly eat + authoritative background/stalled void-gravity + fall check
       const sinceStart = this.room.matchStartedAtMs ? (nowMs - this.room.matchStartedAtMs) : 0;
+      const halfTile = SURVIVAL_TILE_SIZE * 0.5 + 0.55;
+      const hostTabHidden = typeof document !== 'undefined' && document.hidden === true;
       for (const p of this.players.values()) {
         if (!p.alive) continue;
+
+        if (sinceStart >= 2500) {
+          let overSolid = false;
+          for (let ti = 0; ti < sv.tiles.length; ti++) {
+            const t = sv.tiles[ti];
+            if (t.state === 'gone') continue;
+            if (Math.abs(p.x - t.x) <= halfTile && Math.abs(p.z - t.z) <= halfTile) {
+              overSolid = true;
+              break;
+            }
+          }
+
+          if (overSolid) {
+            p.survivalAirSinceMs = 0;
+            if (p.survivalHostFallActive && p.y >= SURVIVAL_FLOOR_Y - 0.85) {
+              p.survivalHostFallActive = false;
+              p.survivalHostVy = 0;
+              p.y = SURVIVAL_FLOOR_Y;
+            } else if ((p.isBackground || (p.id === this.myId && hostTabHidden)) && p.y > SURVIVAL_FLOOR_Y + 0.01) {
+              // Settle background-spawned players smoothly onto the biscuit surface
+              p.y = Math.max(SURVIVAL_FLOOR_Y, round2(p.y - 8.0 * dt));
+            }
+          } else {
+            if (p.survivalAirSinceMs === 0) p.survivalAirSinceMs = nowMs;
+            const isHostBg = p.id === this.myId && hostTabHidden;
+            const stalled = p.lastStateAtMs > 0 && (nowMs - p.lastStateAtMs) > 400;
+            const hoveringTooLong = (nowMs - p.survivalAirSinceMs) > 1300 && p.y > SURVIVAL_FLOOR_Y - 4.0;
+            if (p.isBackground || isHostBg || stalled || hoveringTooLong) {
+              p.survivalHostFallActive = true;
+            }
+            if (p.survivalHostFallActive) {
+              p.survivalHostVy = Math.max(-48, p.survivalHostVy - 28.0 * dt);
+              p.y = round2(p.y + p.survivalHostVy * dt);
+              p.anim = 'jump';
+            }
+          }
+        }
 
         if (sinceStart >= 2500 && p.y <= -12.5 && nowMs - p.lastFallHandledAtMs >= 1500) {
           p.lastFallHandledAtMs = nowMs;
@@ -1586,6 +1823,9 @@
     _applySurvivalFall(p, nowMs) {
       const sv = this.room.survival;
       const events = [];
+      p.survivalAirSinceMs = 0;
+      p.survivalHostFallActive = false;
+      p.survivalHostVy = 0;
 
       if (p.scaleLevel <= 1) {
         p.alive = false;

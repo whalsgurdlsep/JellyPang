@@ -127,6 +127,107 @@ export function buildPlayInput(
   return input;
 }
 
+function stepLocalBumpAndAntiClip(ctx: SceneContext, rawSeconds: number, nowMs: number): void {
+  if (!ctx.mp.connected || ctx.mp.phase !== 'playing') {
+    ctx.localBump.vx = 0;
+    ctx.localBump.vz = 0;
+    ctx.localBump.pendingHopVy = 0;
+    ctx.localBump.stunUntilMs = 0;
+    return;
+  }
+
+  const dt = Math.min(0.1, Math.max(0.001, rawSeconds));
+  const bump = ctx.localBump;
+  const bumpSpeed = Math.hypot(bump.vx, bump.vz);
+  if (bumpSpeed > 0.12 || bump.pendingHopVy > 0) {
+    ctx.game.applyBounceImpulse(bump.vx * dt, bump.vz * dt, bump.pendingHopVy, dt);
+    bump.pendingHopVy = 0;
+    const d = Math.exp(-Math.max(2, bump.decay || 7.2) * dt);
+    bump.vx *= d;
+    bump.vz *= d;
+    if (Math.hypot(bump.vx, bump.vz) <= 0.12) {
+      bump.vx = 0;
+      bump.vz = 0;
+    }
+    return;
+  }
+
+  // Soft anti-clipping separation during cooldown between bounces
+  if (bump.stunUntilMs > nowMs) return;
+  const avatars = ctx.mp.avatars;
+  if (!avatars || avatars.length === 0) return;
+
+  const status = ctx.game.getSession().getState();
+  const myPos = ctx.game.getPlayer().getPosition();
+  const myScale = Math.max(1.5, status.modelScale || 2);
+  const myLevel = Math.max(1, status.level || 1);
+  const myRadius = Math.max(0.7, myScale * 0.4);
+  const now = ctx.mp.serverNowMs;
+  const isEatBattle = ctx.mp.selectedModeId === 'eat_battle';
+  if (isEatBattle && ctx.mp.myEatenUntilMs > now) return;
+
+  let pushX = 0;
+  let pushZ = 0;
+  const myId = ctx.mp.myId || '';
+
+  for (let i = 0; i < avatars.length; i++) {
+    const av = avatars[i];
+    if (!av.alive) continue;
+    if (av.eatenUntilMs > now) continue;
+
+    const avScale = Math.max(1.5, av.cscale || 2);
+    const avLevel = Math.max(1, av.scaleLevel || 1);
+
+    // Exception in Mode 2 (eat_battle): skip push whenever either player can eat the other
+    if (isEatBattle) {
+      const iCanEat = (myLevel > avLevel || myScale >= avScale * 1.12) && av.shieldUntilMs <= now;
+      const theyCanEat = (avLevel > myLevel || avScale >= myScale * 1.12) && ctx.mp.myShieldUntilMs <= now;
+      if (iCanEat || theyCanEat) continue;
+    }
+
+    const maxVert = Math.max(1.8, Math.max(myScale, avScale) * 0.9);
+    if (Math.abs(myPos.y - av.cy) > maxVert) continue;
+
+    const dx = myPos.x - av.cx;
+    const dz = myPos.z - av.cz;
+    const minDist = myRadius + Math.max(0.7, avScale * 0.4);
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) continue;
+
+    let nx: number;
+    let nz: number;
+    let dist: number;
+    if (distSq > 1e-6) {
+      dist = Math.sqrt(distSq);
+      nx = dx / dist;
+      nz = dz / dist;
+    } else {
+      dist = 0;
+      const sign = myId < av.id ? -1 : 1;
+      nx = sign * 0.7071;
+      nz = -sign * 0.7071;
+    }
+
+    const overlap = minDist - dist;
+    if (overlap <= 0.15) continue;
+    const ratio = Math.min(2.0, Math.max(0.45, Math.pow(avScale / myScale, 0.8)));
+    const step = Math.min(overlap * 0.35 * ratio, 4.5 * ratio * dt);
+    pushX += nx * step;
+    pushZ += nz * step;
+  }
+
+  const pushMag = Math.hypot(pushX, pushZ);
+  if (pushMag > 1e-5) {
+    const maxStep = Math.min(0.28, 5.5 * dt);
+    if (pushMag > maxStep) {
+      const scale = maxStep / pushMag;
+      pushX *= scale;
+      pushZ *= scale;
+    }
+    ctx.game.nudgePlayer(pushX, pushZ, dt);
+  }
+}
+
 export function stepPlayWorld(
   ctx: SceneContext,
   frameInput: SceneFrameInput,
@@ -134,7 +235,9 @@ export function stepPlayWorld(
 ): number {
   const tStart = performance.now();
   const helpOpen = ctx.ui.getScreen() === Screen.Help;
-  const input = buildPlayInput(ctx, frameInput, opts.allowControl);
+  const bumpStunned = ctx.localBump.stunUntilMs > frameInput.now;
+  const effectiveAllowControl = opts.allowControl && !bumpStunned;
+  const input = buildPlayInput(ctx, frameInput, effectiveAllowControl);
 
   ctx.game.setPaused(!ctx.ui.playsGame() && !helpOpen);
   if (ctx.ui.hasWorld() && !frameInput.restarting && !opts.suspendAdvance) {
@@ -143,6 +246,9 @@ export function stepPlayWorld(
       input,
       helpOpen
     );
+    if (opts.allowControl && !ctx.game.isPaused() && ctx.game.getSession().getState().outcome === Outcome.Playing) {
+      stepLocalBumpAndAntiClip(ctx, frameInput.rawSeconds, frameInput.now);
+    }
   }
 
   const status = ctx.game.getSession().getState();
