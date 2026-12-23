@@ -474,3 +474,241 @@ void main()
 export const SHADOW_FRAG = `#version 300 es
 precision highp float;
 void main() {}`;
+
+export const WORLD_VERT_LOW = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 position;
+layout(location=1) in vec2 texcoord;
+layout(location=2) in vec3 normal;
+uniform mat4 model, cameraView, viewProjection;
+uniform mat3 normalMatrix;
+uniform float casterDepthBias, casterNormalBias;
+uniform vec3 lightDirection;
+uniform bool shadowPass;
+out highp vec3 worldPosition;
+out mediump vec3 worldNormal;
+out mediump vec2 meshUv;
+out highp float eyeDistance;
+void main()
+{
+    vec4 world = model * vec4(position, 1.0);
+    meshUv = texcoord;
+    worldPosition = world.xyz;
+    vec3 rawN = normalMatrix * normal;
+    vec3 n = dot(rawN, rawN) > 1e-8 ? normalize(rawN) : vec3(0.0, 1.0, 0.0);
+    worldNormal = n;
+    eyeDistance = -(cameraView * world).z;
+    if (shadowPass) {
+        world.xyz -= lightDirection * casterDepthBias +
+            n * casterNormalBias * (1.0 - clamp(dot(n, lightDirection), 0.0, 1.0));
+    }
+    gl_Position = viewProjection * world;
+}`;
+
+export const WORLD_FRAG_LOW = `#version 300 es
+precision mediump float;
+precision mediump int;
+precision highp sampler2DShadow;
+in highp vec3 worldPosition;
+in mediump vec3 worldNormal;
+in mediump vec2 meshUv;
+in highp float eyeDistance;
+out vec4 color;
+
+uniform sampler2D albedoMap, emissionMap;
+uniform sampler2DShadow shadowMap;
+uniform int surfaceKind, dropShadowCount;
+uniform bool shadowPass, receiveShadows, transparentSurface, hasAlbedo, hasEmission, alphaClip, orthographicCamera;
+uniform vec2 uvScale, uvOffset;
+uniform vec4 baseColor, secondColor, fresnelColor, reflectColor, emissionColor, shallowColor, deepColor;
+uniform float cutoff, metallic, smoothness, reflectIntensity, reflectionSmoothness, reflectionScale, textureBrightness, colorBrightness;
+uniform float shadowStrength, shadowDistance;
+uniform highp mat4 lightViewProjection[4];
+uniform highp vec4 shadowSlopeBias;
+uniform highp vec4 dropShadows[16];
+uniform highp vec3 cameraPosition, lightDirection;
+uniform vec3 cameraForward, lightColor, ambientSky, ambientGround;
+
+vec3 neutralCurve(vec3 value)
+{
+    return (value * (0.2 * value + 0.24 * 0.29) + 0.272 * 0.02) /
+        (value * (0.2 * value + 0.29) + 0.272 * 0.3) - 0.02 / 0.3;
+}
+
+vec3 applyNeutralTone(vec3 value)
+{
+    const float whiteScale = 1.31339;
+    return clamp(neutralCurve(max(value, vec3(0.0)) * whiteScale) * whiteScale, 0.0, 1.0);
+}
+
+float shadowLow()
+{
+    if (!receiveShadows || shadowStrength <= 0.001 || eyeDistance > shadowDistance) return 1.0;
+    highp vec4 sp = lightViewProjection[0] * vec4(worldPosition, 1.0);
+    highp vec3 uvz = sp.xyz / sp.w * 0.5 + 0.5;
+    if (any(lessThan(uvz, vec3(0.0))) || any(greaterThan(uvz, vec3(1.0)))) return 1.0;
+    uvz.xy = clamp(uvz.xy, vec2(0.002), vec2(0.998));
+    uvz.z -= shadowSlopeBias.x * 1.5;
+    float shade = texture(shadowMap, uvz);
+    return mix(1.0, shade, shadowStrength);
+}
+
+float playerDropShadowLow(mediump vec3 n)
+{
+    if (dropShadowCount <= 0 || surfaceKind == 1 || surfaceKind == 2 || surfaceKind == 5 || n.y < 0.25) return 0.0;
+    float darken = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (i >= dropShadowCount) break;
+        highp vec4 c = dropShadows[i];
+        highp float dy = c.y - worldPosition.y;
+        highp float maxDrop = max(14.0, c.w * 8.0);
+        if (dy < -0.35 || dy > maxDrop) continue;
+        highp float h = max(0.0, dy);
+        highp float jumpT = clamp(h / max(3.6, c.w * 2.2), 0.0, 1.0);
+        highp float r = c.w * mix(1.0, 0.38, jumpT);
+        highp vec2 d = worldPosition.xz - c.xz;
+        highp float distSq = dot(d, d);
+        highp float rSq = r * r;
+        if (distSq >= rSq) continue;
+        float t = clamp(1.0 - distSq / max(rSq, 1e-4), 0.0, 1.0);
+        float radial = t * t;
+        float heightFade = mix(1.0, 0.44, jumpT) * clamp(1.0 - h / maxDrop, 0.0, 1.0);
+        darken = max(darken, radial * heightFade * 0.48);
+    }
+    return darken;
+}
+
+void main()
+{
+    vec2 uv = meshUv * uvScale + uvOffset;
+    vec4 texel = hasAlbedo ? texture(albedoMap, uv) : vec4(1.0);
+    vec4 surface = texel * baseColor;
+    if (alphaClip && surface.a < cutoff) discard;
+    if (shadowPass) {
+        color = vec4(1.0);
+        return;
+    }
+    mediump vec3 n = normalize(worldNormal);
+    if (!gl_FrontFacing) n = -n;
+    vec3 viewDirection = orthographicCamera ? -cameraForward : normalize(cameraPosition - worldPosition);
+    if (surfaceKind == 5) {
+        color = vec4(clamp(surface.rgb, 0.0, 1.0), transparentSurface ? surface.a : 1.0);
+        return;
+    }
+    vec3 graphEmission = vec3(0.0);
+    if (surfaceKind == 1 || surfaceKind == 2) {
+        vec3 inverseTexture = 1.0 - texel.rgb;
+        vec3 mainC = surfaceKind == 1
+            ? mix(baseColor.rgb, secondColor.rgb * inverseTexture, inverseTexture - colorBrightness)
+            : texel.rgb * baseColor.rgb;
+        float ndv = 1.0 - clamp(dot(n, viewDirection), 0.0, 1.0);
+        float rim = ndv * ndv;
+        float highlight = clamp((dot(reflect(viewDirection, n), lightDirection) - reflectionScale + reflectionSmoothness)
+            * reflectIntensity, 0.0, 1.0);
+        vec3 jelly = mix(mix(mainC, fresnelColor.rgb, rim), reflectColor.rgb * highlight, highlight);
+        if (surfaceKind == 1) {
+            color = vec4(applyNeutralTone(jelly), 1.0);
+            return;
+        }
+        surface.rgb = jelly;
+        graphEmission = jelly * textureBrightness;
+    }
+    if (surfaceKind == 4) {
+        surface = mix(shallowColor, deepColor, 0.45);
+    }
+
+    float nl = max(dot(n, lightDirection), 0.0);
+    vec3 halfVec = normalize(viewDirection + lightDirection);
+    float nh = max(dot(n, halfVec), 0.0);
+    float nh2 = nh * nh;
+    float nh4 = nh2 * nh2;
+    float spec = nh4 * nh4 * smoothness * 0.35;
+    float metal = clamp(metallic, 0.0, 1.0);
+    vec3 specColor = mix(vec3(0.04), surface.rgb, metal);
+    vec3 diffuse = surface.rgb * (1.0 - metal * 0.7) * 0.96;
+    vec3 indirect = diffuse * mix(ambientGround, ambientSky, n.y * 0.5 + 0.5);
+    vec3 lit = (diffuse + specColor * spec) * lightColor * nl * shadowLow() + indirect;
+    lit *= (1.0 - playerDropShadowLow(n));
+    lit += graphEmission + emissionColor.rgb * (hasEmission ? texture(emissionMap, uv).rgb : vec3(1.0));
+    color = vec4(applyNeutralTone(lit), transparentSurface ? surface.a : 1.0);
+}`;
+
+export const COMPOSE_FRAG_LOW = `#version 300 es
+precision mediump float;
+in vec2 uv;
+out vec4 color;
+uniform sampler2D mainPass, minimap, minimapMask, bloomImage;
+uniform vec2 screenSize;
+uniform vec4 mapPixels, mapUv, maskUv, mapContent, lensOne, lensTwo;
+uniform vec2 mapRotation;
+uniform bool lensEnabled, showMap, useMask, hasMaskTexture;
+uniform float bloomIntensity;
+uniform bool neutralTone, hasVignette, encodeSrgb;
+uniform vec4 vignetteParams, vignetteColor;
+
+vec3 fastLinearToSrgb(vec3 value)
+{
+    vec3 v = clamp(value, 0.0, 1.0);
+    vec3 approx = 1.138 * sqrt(v) - 0.138 * v;
+    return mix(v * 12.92, approx, greaterThan(v, vec3(0.0031308)));
+}
+vec2 distortion(vec2 sampleUv)
+{
+    if (!lensEnabled) return sampleUv;
+    sampleUv = (sampleUv - 0.5) * lensTwo.z + 0.5;
+    vec2 ray = lensOne.zw * (sampleUv - 0.5 - lensOne.xy);
+    float radius = length(ray);
+    if (radius < 1e-6) return sampleUv;
+    float factor = lensTwo.w > 0.0 ? tan(radius * lensTwo.x) / (radius * lensTwo.y + 0.000061)
+        : lensTwo.x * atan(radius * lensTwo.y) / radius;
+    return sampleUv + ray * (factor - 1.0);
+}
+void main()
+{
+    vec2 sampleUv = lensEnabled ? distortion(uv) : uv;
+    vec3 scene = texture(mainPass, sampleUv).rgb;
+    if (bloomIntensity > 0.0) {
+        scene += texture(bloomImage, sampleUv).rgb * bloomIntensity;
+    }
+    if (showMap) {
+        vec2 screenOffset = uv * screenSize - mapPixels.xy;
+        vec2 rotated = vec2(dot(screenOffset, mapRotation), dot(screenOffset, vec2(-mapRotation.y, mapRotation.x)));
+        vec2 local = rotated / mapPixels.zw + 0.5;
+        if (all(greaterThanEqual(local, vec2(0.0))) && all(lessThanEqual(local, vec2(1.0)))) {
+            float mask = !useMask ? 1.0 : hasMaskTexture ?
+                step(0.001, texture(minimapMask, mix(maskUv.xy, maskUv.zw, local)).a) :
+                1.0 - smoothstep(0.491, 0.5, length(local - 0.5));
+            vec2 content = (rotated - mapContent.xy) / mapContent.zw + 0.5;
+            if (all(greaterThanEqual(content, vec2(0.0))) && all(lessThanEqual(content, vec2(1.0)))) {
+                scene = mix(scene, texture(minimap, mapUv.xy + content * mapUv.zw).rgb, mask);
+            }
+        }
+    }
+    vec3 outRgb = encodeSrgb ? fastLinearToSrgb(scene) : clamp(scene, 0.0, 1.0);
+    color = vec4(outRgb, 1.0);
+}`;
+
+export const SPRITE_FRAG_LOW = `#version 300 es
+precision mediump float;
+precision mediump int;
+uniform sampler2D image;
+uniform vec4 tint;
+uniform int mode;
+in vec2 textureUv;
+out vec4 color;
+vec3 fastLinearToSrgb(vec3 value)
+{
+    vec3 v = clamp(value, 0.0, 1.0);
+    vec3 approx = 1.138 * sqrt(v) - 0.138 * v;
+    return mix(v * 12.92, approx, greaterThan(v, vec3(0.0031308)));
+}
+void main()
+{
+    if (mode == 0) {
+        color = vec4(fastLinearToSrgb(tint.rgb), tint.a);
+    } else {
+        vec4 s = texture(image, textureUv) * tint;
+        color = vec4(fastLinearToSrgb(s.rgb), s.a);
+    }
+}`;

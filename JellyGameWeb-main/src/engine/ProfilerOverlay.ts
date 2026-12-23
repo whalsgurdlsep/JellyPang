@@ -150,14 +150,41 @@ export class ProfilerOverlay {
 
     this.elCopyBtn?.addEventListener('click', () => {
       const md = this.getSnapshot();
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(md);
-      }
-      if (this.elCopyBtn) {
-        this.elCopyBtn.textContent = '복사됨';
+      const setLabel = (label: string) => {
+        if (!this.elCopyBtn) return;
+        this.elCopyBtn.textContent = label;
         setTimeout(() => {
           if (this.elCopyBtn) this.elCopyBtn.textContent = '복사';
         }, 1200);
+      };
+      const fallbackCopy = (): boolean => {
+        if (typeof document === 'undefined') return false;
+        const ta = document.createElement('textarea');
+        ta.value = md;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        let ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch {
+          ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+      };
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(md)
+          .then(() => setLabel('복사됨'))
+          .catch(() => setLabel(fallbackCopy() ? '복사됨' : '복사 실패'));
+      } else {
+        setLabel(fallbackCopy() ? '복사됨' : '복사 실패');
       }
     });
 
@@ -350,7 +377,7 @@ export class ProfilerOverlay {
     if (this.elMetricGpu) {
       const gpuTxt = st.gpuTimerSupported && s.avgGpuMs !== null ? `${s.avgGpuMs.toFixed(2)}ms` : '미지원';
       const fmt = st.hdrFormat === 'R11F_G11F_B10F' ? 'HDR 11F' : st.hdrFormat === 'RGBA16F' ? 'HDR 16F' : 'LDR';
-      this.elMetricGpu.textContent = `${gpuTxt} · ${fmt} · ${st.renderWidth}×${st.renderHeight} (${this.lastDpr.toFixed(2)}x)`;
+      this.elMetricGpu.textContent = `${gpuTxt} · ${fmt} · ${st.renderWidth}×${st.renderHeight}`;
     }
     if (this.elMetricDraws) {
       const cullPct = st.totalCalls > 0 ? Math.round((st.culledCalls / st.totalCalls) * 100) : 0;

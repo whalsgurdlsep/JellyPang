@@ -1,4 +1,4 @@
-export type ResolutionPreset = 'auto' | '720p' | '900p' | '1080p' | 'native';
+export type ResolutionPreset = 'auto' | '540p' | '720p' | '900p' | '1080p' | 'native';
 
 export interface ResolutionPresetOption {
   id: ResolutionPreset;
@@ -8,6 +8,7 @@ export interface ResolutionPresetOption {
 
 export const RESOLUTION_PRESETS: readonly ResolutionPresetOption[] = [
   { id: 'auto', label: '자동 (권장)', desc: 'GPU 맞춤 60 FPS' },
+  { id: '540p', label: '540p · 초저사양', desc: '960×540 상한 (내장GPU)' },
   { id: '720p', label: '720p · 최고 프레임', desc: '1280×720 상한' },
   { id: '900p', label: '900p · 균형', desc: '1600×900 상한' },
   { id: '1080p', label: '1080p · 고화질', desc: '1920×1080 상한' },
@@ -21,6 +22,7 @@ const INTEGRATED_OR_SOFTWARE_RE = /intel|uhd|hd graphics|iris|radeon\(tm\)\s+gra
 const DISCRETE_GPU_RE = /nvidia|geforce|rtx|gtx|radeon rx|arc\b/i;
 
 const PIXEL_BUDGETS: Record<Exclude<ResolutionPreset, 'auto' | 'native'>, number> = {
+  '540p': 960 * 540,
   '720p': 1280 * 720,
   '900p': 1600 * 900,
   '1080p': 1920 * 1080,
@@ -52,11 +54,12 @@ export function computeRenderDimensions(
   const safeCssW = Math.max(1, cssW);
   const safeCssH = Math.max(1, cssH);
   const safeDpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+  const isIntegrated = isIntegratedOrSoftwareGpu(rendererName);
 
   let effectiveTier: Exclude<ResolutionPreset, 'auto'>;
   let resolvedAutoLabel: string;
   if (preset === 'auto') {
-    if (isIntegratedOrSoftwareGpu(rendererName)) {
+    if (isIntegrated) {
       effectiveTier = '720p';
       resolvedAutoLabel = '자동→720p';
     } else {
@@ -68,17 +71,17 @@ export function computeRenderDimensions(
     resolvedAutoLabel = preset === 'native' ? '원본' : preset;
   }
 
-  const dprCap = effectiveTier === '720p' || effectiveTier === '900p' ? 1.0 : 1.5;
+  const dprCap = effectiveTier === '540p' || effectiveTier === '720p' || effectiveTier === '900p' ? 1.0 : 1.5;
   const effectiveDpr = Math.min(safeDpr, dprCap);
-  const canvasWidth = Math.max(1, Math.floor(safeCssW * effectiveDpr));
-  const canvasHeight = Math.max(1, Math.floor(safeCssH * effectiveDpr));
+  const rawCanvasWidth = Math.max(1, Math.floor(safeCssW * effectiveDpr));
+  const rawCanvasHeight = Math.max(1, Math.floor(safeCssH * effectiveDpr));
 
   if (effectiveTier === 'native') {
     return {
-      canvasWidth,
-      canvasHeight,
-      renderWidth: canvasWidth,
-      renderHeight: canvasHeight,
+      canvasWidth: rawCanvasWidth,
+      canvasHeight: rawCanvasHeight,
+      renderWidth: rawCanvasWidth,
+      renderHeight: rawCanvasHeight,
       effectiveDpr,
       effectiveTier,
       resolvedAutoLabel,
@@ -86,10 +89,12 @@ export function computeRenderDimensions(
   }
 
   const maxPixels = PIXEL_BUDGETS[effectiveTier];
-  const area = Math.max(1, canvasWidth * canvasHeight);
+  const area = Math.max(1, rawCanvasWidth * rawCanvasHeight);
   const scale = Math.min(1, Math.sqrt(maxPixels / area));
-  const renderWidth = Math.max(320, Math.min(canvasWidth, Math.round(canvasWidth * scale)));
-  const renderHeight = Math.max(180, Math.min(canvasHeight, Math.round(canvasHeight * scale)));
+  const renderWidth = Math.max(320, Math.min(rawCanvasWidth, Math.round(rawCanvasWidth * scale)));
+  const renderHeight = Math.max(180, Math.min(rawCanvasHeight, Math.round(rawCanvasHeight * scale)));
+  const canvasWidth = isIntegrated ? renderWidth : rawCanvasWidth;
+  const canvasHeight = isIntegrated ? renderHeight : rawCanvasHeight;
 
   return {
     canvasWidth,

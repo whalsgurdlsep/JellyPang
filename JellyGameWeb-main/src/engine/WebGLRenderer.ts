@@ -30,7 +30,23 @@ import {
   type Vec3,
   type Vec4,
 } from './Math3D.ts';
-import { BLOOM_FRAG, COMPOSE_FRAG, SCREEN_VERT, SHADOW_FRAG, SHADOW_VERT, SKY_FRAG, SKY_VERT, SPRITE_FRAG, SPRITE_VERT, WORLD_FRAG, WORLD_VERT } from './Shaders.ts';
+import {
+  BLOOM_FRAG,
+  COMPOSE_FRAG,
+  COMPOSE_FRAG_LOW,
+  SCREEN_VERT,
+  SHADOW_FRAG,
+  SHADOW_VERT,
+  SKY_FRAG,
+  SKY_VERT,
+  SPRITE_FRAG,
+  SPRITE_FRAG_LOW,
+  SPRITE_VERT,
+  WORLD_FRAG,
+  WORLD_FRAG_LOW,
+  WORLD_VERT,
+  WORLD_VERT_LOW,
+} from './Shaders.ts';
 import { isIntegratedOrSoftwareGpu } from './ResolutionSettings.ts';
 import {
   convertMatrix,
@@ -505,35 +521,51 @@ class GlProgram {
   }
 
   setInt(name: string, v: number): void {
-    this.gl.uniform1i(this.loc(name), v);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform1i(l, v);
   }
 
   setBool(name: string, v: boolean): void {
-    this.gl.uniform1i(this.loc(name), v ? 1 : 0);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform1i(l, v ? 1 : 0);
   }
 
   setFloat(name: string, v: number): void {
-    this.gl.uniform1f(this.loc(name), v);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform1f(l, v);
   }
 
   setVec2(name: string, x: number, y: number): void {
-    this.gl.uniform2f(this.loc(name), x, y);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform2f(l, x, y);
   }
 
   setVec3(name: string, x: number, y: number, z: number): void {
-    this.gl.uniform3f(this.loc(name), x, y, z);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform3f(l, x, y, z);
   }
 
   setVec4(name: string, x: number, y: number, z: number, w: number): void {
-    this.gl.uniform4f(this.loc(name), x, y, z, w);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniform4f(l, x, y, z, w);
   }
 
   setMat3(name: string, m: Mat3): void {
-    this.gl.uniformMatrix3fv(this.loc(name), false, m);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniformMatrix3fv(l, false, m);
   }
 
   setMat4(name: string, m: Mat4): void {
-    this.gl.uniformMatrix4fv(this.loc(name), false, m);
+    const l = this.loc(name);
+    if (l === null) return;
+    this.gl.uniformMatrix4fv(l, false, m);
   }
 }
 
@@ -829,8 +861,6 @@ export class WebGLRenderer {
     assets: CatalogAssetJson[]
   ) {
     this.gl = gl;
-    this.hdrFormat = hdrFormat;
-    this.hdrEnabled = hdrFormat !== 'RGBA8';
     this.settings = visual;
     this.map = visual.minimap;
     this.post = visual.post ?? {};
@@ -853,19 +883,32 @@ export class WebGLRenderer {
     }
     this.isIntegratedGpu = isIntegratedOrSoftwareGpu(this.rendererName);
 
-    this.worldProg = new GlProgram(gl, WORLD_VERT, WORLD_FRAG, 'world');
+    const effectiveFormat: ColorTargetFormat = this.isIntegratedGpu ? 'RGBA8' : hdrFormat;
+    this.hdrFormat = effectiveFormat;
+    this.hdrEnabled = effectiveFormat !== 'RGBA8';
+    if (this.isIntegratedGpu) {
+      this.debugFlags.bloomEnabled = false;
+    }
+
+    this.worldProg = this.isIntegratedGpu
+      ? new GlProgram(gl, WORLD_VERT_LOW, WORLD_FRAG_LOW, 'world-low')
+      : new GlProgram(gl, WORLD_VERT, WORLD_FRAG, 'world');
     this.shadowProg = new GlProgram(gl, SHADOW_VERT, SHADOW_FRAG, 'shadow');
     this.skyProg = new GlProgram(gl, SKY_VERT, SKY_FRAG, 'sky');
     this.bloomProg = new GlProgram(gl, SCREEN_VERT, BLOOM_FRAG, 'bloom');
-    this.composeProg = new GlProgram(gl, SCREEN_VERT, COMPOSE_FRAG, 'compose');
-    this.spriteProg = new GlProgram(gl, SPRITE_VERT, SPRITE_FRAG, 'sprite');
+    this.composeProg = this.isIntegratedGpu
+      ? new GlProgram(gl, SCREEN_VERT, COMPOSE_FRAG_LOW, 'compose-low')
+      : new GlProgram(gl, SCREEN_VERT, COMPOSE_FRAG, 'compose');
+    this.spriteProg = this.isIntegratedGpu
+      ? new GlProgram(gl, SPRITE_VERT, SPRITE_FRAG_LOW, 'sprite-low')
+      : new GlProgram(gl, SPRITE_VERT, SPRITE_FRAG, 'sprite');
 
-    this.mainTarget = new RenderTarget(gl, hdrFormat);
-    this.minimapTarget = new RenderTarget(gl, hdrFormat);
+    this.mainTarget = new RenderTarget(gl, effectiveFormat);
+    this.minimapTarget = new RenderTarget(gl, effectiveFormat);
     this.shadowTarget = new RenderTarget(gl, 'RGBA8');
     this.pyramid = Array.from({ length: 6 }, () => ({
-      down: new BloomTarget(gl, hdrFormat),
-      up: new BloomTarget(gl, hdrFormat),
+      down: new BloomTarget(gl, effectiveFormat),
+      up: new BloomTarget(gl, effectiveFormat),
     }));
 
     this.emptyVao = gl.createVertexArray()!;
@@ -909,11 +952,21 @@ export class WebGLRenderer {
         }
       }
     }
+    if (this.isIntegratedGpu && this.hasAmbientProbe) {
+      const p = this.probe;
+      const evalHemisphere = (ny: number): Vec3 => ({
+        x: Math.max(0, p[0].y * ny + p[0].w - p[6].x) + 0.05,
+        y: Math.max(0, p[1].y * ny + p[1].w - p[6].y) + 0.05,
+        z: Math.max(0, p[2].y * ny + p[2].w - p[6].z) + 0.05,
+      });
+      this.ambientSky = evalHemisphere(1);
+      this.ambientGround = evalHemisphere(-1);
+    }
 
     for (const id of this.map.arrowIds) this.arrowIds.add(id);
 
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    const maxShadowRes = this.isIntegratedGpu ? 1024 : 2048;
+    const maxShadowRes = this.isIntegratedGpu ? 512 : 2048;
     const shadowSize = clamp(visual.shadowResolution, 1, Math.min(maxTex, maxShadowRes));
     this.shadowTarget.resize(shadowSize, shadowSize, false);
     gl.activeTexture(gl.TEXTURE0);
@@ -929,7 +982,12 @@ export class WebGLRenderer {
       this.splitRatios[i] = splits[i];
     }
 
-    this.minimapTarget.resize(this.map.width, this.map.height, true);
+    const miniScale = this.isIntegratedGpu ? 0.5 : 1;
+    this.minimapTarget.resize(
+      Math.max(128, Math.round(this.map.width * miniScale)),
+      Math.max(128, Math.round(this.map.height * miniScale)),
+      true
+    );
     this.vramGeoBytes += this.spriteQuad.byteSize;
 
     const timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') as {
@@ -1003,8 +1061,17 @@ export class WebGLRenderer {
     };
     canvas.addEventListener('webglcontextcreationerror', onContextError);
 
+    const gpuParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('gpu')?.toLowerCase()
+        : undefined;
+    const powerPreference: WebGLPowerPreference | undefined =
+      gpuParam === 'low' ? 'low-power' : gpuParam === 'high' ? 'high-performance' : undefined;
+    const primaryAttrs: WebGLContextAttributes = powerPreference
+      ? { alpha: false, antialias: false, powerPreference }
+      : { alpha: false, antialias: false };
     const attempts: Array<WebGLContextAttributes | undefined> = [
-      { alpha: false, antialias: false },
+      primaryAttrs,
       undefined,
       { failIfMajorPerformanceCaveat: false },
     ];
@@ -1183,10 +1250,11 @@ export class WebGLRenderer {
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
 
+    const useHdrSky = this.hdrEnabled && !this.isIntegratedGpu;
     for (let face = 0; face < 6; face++) {
       const offset = face * faceFloats;
       if (h16) {
-        if (this.hdrEnabled) {
+        if (useHdrSky) {
           gl.texImage2D(
             gl.TEXTURE_CUBE_MAP_POSITIVE_X + face,
             0,
@@ -1206,7 +1274,7 @@ export class WebGLRenderer {
           gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, u8);
         }
       } else if (f32) {
-        if (this.hdrEnabled) {
+        if (useHdrSky) {
           const half = new Uint16Array(faceFloats);
           for (let i = 0; i < faceFloats; i++) {
             half[i] = floatToHalf(f32[offset + i]);
@@ -1231,7 +1299,7 @@ export class WebGLRenderer {
 
     this.skyTexture = tex;
     this.hasSky = true;
-    this.vramTexBytes += size * size * 6 * (this.hdrEnabled ? 8 : 4) * 1.333;
+    this.vramTexBytes += size * size * 6 * (useHdrSky ? 8 : 4) * 1.333;
     const rawTint = readColor(env.tint);
     const tint = srgbToLinear3(rawTint.x, rawTint.y, rawTint.z);
     const midLinear = srgbToLinear3(0.5, 0.5, 0.5).x;
@@ -1297,8 +1365,11 @@ export class WebGLRenderer {
       if (!tex) return null;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
+      const scaled = this.isIntegratedGpu
+        ? downscaleImageIfNeeded(img, 512)
+        : { source: img, width: img.naturalWidth || img.width || 0, height: img.naturalHeight || img.height || 0 };
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, scaled.source);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(
@@ -1310,9 +1381,7 @@ export class WebGLRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapU);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapV);
       if (gl.isContextLost()) return null;
-      const w = img.naturalWidth || img.width || 0;
-      const h = img.naturalHeight || img.height || 0;
-      this.vramTexBytes += w * h * 4 * 1.333;
+      this.vramTexBytes += scaled.width * scaled.height * 4 * 1.333;
       this.uploadStats.gpuTexturesCreated++;
       this.texCache.set(key, tex);
       return tex;
@@ -1338,10 +1407,13 @@ export class WebGLRenderer {
       if (gl.isContextLost()) return null;
       const tex = gl.createTexture();
       if (!tex) return null;
+      const scaled = this.isIntegratedGpu
+        ? downscaleImageIfNeeded(img, 1280)
+        : { source: img, width: img.naturalWidth || img.width || 0, height: img.naturalHeight || img.height || 0 };
       const normalizedFile = file.replace(/^\/+/, '');
       const texSource: TexImageSource = MODAL_BACKDROP_STRIP_FILES.has(normalizedFile)
-        ? stripBakedModalBackdrop(img)
-        : img;
+        ? stripBakedModalBackdrop(scaled.source)
+        : scaled.source;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
@@ -1352,9 +1424,7 @@ export class WebGLRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       if (gl.isContextLost()) return null;
-      const w = img.naturalWidth || img.width || 0;
-      const h = img.naturalHeight || img.height || 0;
-      this.vramTexBytes += w * h * 4;
+      this.vramTexBytes += scaled.width * scaled.height * 4;
       this.uploadStats.gpuUiTexturesCreated++;
       this.uiTexCache.set(file, tex);
       return tex;
@@ -1486,10 +1556,10 @@ export class WebGLRenderer {
     }
 
     const [normal, metal, emission, occlusion] = await Promise.all([
-      texVal(props.has('_NormalMap') ? '_NormalMap' : '_BumpMap', true),
-      texVal(litJelly ? '_MaskMap' : '_MetallicGlossMap', true),
+      this.isIntegratedGpu ? Promise.resolve(null) : texVal(props.has('_NormalMap') ? '_NormalMap' : '_BumpMap', true),
+      this.isIntegratedGpu ? Promise.resolve(null) : texVal(litJelly ? '_MaskMap' : '_MetallicGlossMap', true),
       texVal('_EmissionMap', false),
-      texVal('_OcclusionMap', true),
+      this.isIntegratedGpu ? Promise.resolve(null) : texVal('_OcclusionMap', true),
     ]);
     surf.normal = normal;
     surf.metal = metal;
@@ -1735,11 +1805,11 @@ export class WebGLRenderer {
     prog.setBool('hasSky', this.hasSky);
     prog.setMat3('skyRotation', this.skyRotation);
     prog.setVec3('skyMultiplier', this.skyMultiplier.x, this.skyMultiplier.y, this.skyMultiplier.z);
-    prog.setBool('softShadows', this.settings.softShadows);
+    prog.setBool('softShadows', this.settings.softShadows && !this.isIntegratedGpu);
     prog.setFloat('shadowStrength', skipShadows ? 0 : this.settings.shadowStrength);
     prog.setFloat('shadowDistance', this.settings.shadowDistance);
     const dropList = depthOnly ? undefined : frame.dropShadows;
-    const dropCount = dropList ? Math.min(16, dropList.length) : 0;
+    const dropCount = dropList ? Math.min(this.isIntegratedGpu ? 4 : 16, dropList.length) : 0;
     prog.setInt('dropShadowCount', dropCount);
     for (let i = 0; i < dropCount; i++) {
       const ds = dropList![i];
@@ -1902,7 +1972,7 @@ export class WebGLRenderer {
     const nearDistance = -nearCorner.z / nearCorner.w;
     const farDistance = Math.min(distance, -farCorner.z / farCorner.w);
 
-    const activeShadowCount = camera.orthographic ? 1 : this.shadowCount;
+    const activeShadowCount = camera.orthographic || this.isIntegratedGpu ? 1 : this.shadowCount;
     if (camera.orthographic) {
       this.shadowEnds[0] = distance;
       this.shadowEnds[1] = distance;
@@ -1938,7 +2008,8 @@ export class WebGLRenderer {
         const cx = Math.abs(nearCorner.x / nearCorner.w);
         const cy = Math.abs(nearCorner.y / nearCorner.w);
         center = frame.player;
-        extent = Math.ceil(clamp(Math.hypot(cx, cy) * 1.12, 32, 72) * 16) / 16;
+        const minExtent = this.isIntegratedGpu ? 22 : 32;
+        extent = Math.ceil(clamp(Math.hypot(cx, cy) * 1.12, minExtent, 72) * 16) / 16;
       } else {
         const start = index === 0 ? nearDistance : this.shadowEnds[index - 1];
         const end = this.shadowEnds[index];
@@ -2153,7 +2224,7 @@ export class WebGLRenderer {
         passState.lastBlendKey = 'off';
         passState.lastDepthMask = true;
       }
-      if (call.surface.needsDepth && !depthCopied) {
+      if (call.surface.needsDepth && !depthCopied && !this.isIntegratedGpu) {
         target.copyDepth();
         depthCopied = true;
       }
@@ -2168,7 +2239,7 @@ export class WebGLRenderer {
 
   private renderBloom(): WebGLTexture | null {
     const gl = this.gl;
-    const maxIter = this.isIntegratedGpu ? 3 : this.pyramid.length;
+    const maxIter = this.isIntegratedGpu ? 2 : this.pyramid.length;
     const count = clamp(this.post.bloomIterations ?? 0, 0, Math.min(this.pyramid.length, maxIter));
     if (count === 0 || (this.post.bloomIntensity ?? 0) === 0) return null;
 
@@ -2260,7 +2331,7 @@ export class WebGLRenderer {
       );
     }
 
-    prog.setBool('neutralTone', applyPost && this.post.tonemapping === 'Neutral');
+    prog.setBool('neutralTone', applyPost && this.hdrEnabled && this.post.tonemapping === 'Neutral');
     prog.setFloat('bloomIntensity', glow ? (this.post.bloomIntensity ?? 0) : 0);
     this.bindTex(3, gl.TEXTURE_2D, glow ?? this.whiteFallbackTex);
 
@@ -2602,9 +2673,37 @@ const MODAL_BACKDROP_STRIP_FILES = new Set([
   'ui/game-menu.webp',
 ]);
 
-function stripBakedModalBackdrop(img: HTMLImageElement): HTMLImageElement | ImageData {
+function downscaleImageIfNeeded(
+  img: HTMLImageElement,
+  maxDim: number
+): { source: HTMLImageElement | HTMLCanvasElement; width: number; height: number } {
   const w = img.naturalWidth || img.width || 0;
   const h = img.naturalHeight || img.height || 0;
+  const maxSide = Math.max(w, h);
+  if (maxSide <= maxDim || w < 1 || h < 1) {
+    return { source: img, width: w, height: h };
+  }
+  const scale = maxDim / maxSide;
+  const tw = Math.max(1, Math.round(w * scale));
+  const th = Math.max(1, Math.round(h * scale));
+  const offscreen = document.createElement('canvas');
+  offscreen.width = tw;
+  offscreen.height = th;
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) {
+    return { source: img, width: w, height: h };
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, tw, th);
+  return { source: offscreen, width: tw, height: th };
+}
+
+function stripBakedModalBackdrop(
+  img: HTMLImageElement | HTMLCanvasElement
+): HTMLImageElement | HTMLCanvasElement | ImageData {
+  const w = img instanceof HTMLImageElement ? img.naturalWidth || img.width || 0 : img.width || 0;
+  const h = img instanceof HTMLImageElement ? img.naturalHeight || img.height || 0 : img.height || 0;
   if (w < 4 || h < 4) return img;
 
   const offscreen = document.createElement('canvas');
