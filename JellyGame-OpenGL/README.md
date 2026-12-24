@@ -79,7 +79,11 @@ cmake --build build/server-only --config Release --target JellyGameServer
 & .\build\server-only\hosts\server\Release\JellyGameServer.exe
 ```
 
-판정에 필요한 데이터 35개는 [hosts/server/content](hosts/server/content)에 있고 빌드할 때 실행 파일 옆으로 복사됩니다. 맵을 바꾸면 [목록](tests/fixtures/core/content-manifest.txt)에 있는 파일을 함께 갱신합니다. 옵션은 `--host`, `--port`, `--content`, `--log`와 시험용 `--match-seconds`입니다.
+판정에 필요한 데이터 35개는 [hosts/server/content](hosts/server/content)에 있고 빌드할 때 실행 파일 옆으로 복사됩니다. 맵을 바꾸면 [목록](tests/fixtures/core/content-manifest.txt)에 있는 파일을 함께 갱신합니다. 옵션은 `--host`, `--port`, `--content`, `--log`, `--host-policy`와 시험용 `--match-seconds`입니다.
+
+`--host-policy`는 경기를 판정할 곳을 정합니다. 기본값 `internal`은 서버, `app`은 먼저 입장한 Windows·Android 앱, `web`은 전원이 웹인 방에서 WASM으로 판정할 수 있는 먼저 입장한 브라우저입니다. `app`과 `web`은 판정할 참가자가 없으면 경기를 시작하지 않고 대기실로 돌아갑니다.
+
+`web`에서 지정된 브라우저는 [판정 워커](../JellyGameWeb-main/public/mp/jelly-judge-worker.mjs)로 C++ 코어를 실행합니다. 그 브라우저가 탭을 숨기거나 나가면 경기가 취소됩니다. 웹이 사용하는 WASM과 맵 데이터는 `JellyGameWeb-main/public/mp/wasm`에 있습니다. 코어나 맵을 바꾸면 [WASM을 다시 빌드](docs/CPP_공통_게임_코어/CPP_공통_게임_코어_9단계_WASM_빌드_및_검증.md)하고 `node JellyGameWeb-main/scripts/copy-judge-files.mjs`로 갱신합니다.
 
 이 서버는 웹 파일을 제공하지 않으므로 웹은 Vite 개발 서버로 엽니다. `VITE_SERVER_URL`을 생략하면 `http://localhost:5000`에 연결합니다. 기존 중계 서버도 5000번 포트를 사용하므로 둘 중 하나만 실행하거나 `--port`를 바꿉니다.
 

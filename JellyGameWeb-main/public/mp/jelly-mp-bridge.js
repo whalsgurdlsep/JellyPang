@@ -3377,7 +3377,8 @@
         })
       : null;
 
-    // Rooms of the C++ server. It judges the match, so nothing below decides anything about the game.
+    // Rooms of the C++ server. It judges the match or lets one player's app or browser do it with the C++ core,
+    // so nothing below decides anything about the game.
     const serverClient = new window.JellyServerClient({
       send: sendJson,
       serverNow,
@@ -3387,6 +3388,7 @@
         const dbg = window.__jellyDebug;
         if (dbg && typeof dbg.playServerEvent === 'function') dbg.playServerEvent(kind);
       },
+      createJudge: () => new Worker('/mp/jelly-judge-worker.mjs', { type: 'module' }),
     });
 
     function sendServerInput(moveX, moveY, jump) {
@@ -4470,6 +4472,7 @@
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && state.connected) {
+        serverClient.pageHidden();
         sendCurrentStateNow();
       } else if (!document.hidden) {
         if (state.inStageFlow && !state.connected && !state.joinBlockedByLock) {

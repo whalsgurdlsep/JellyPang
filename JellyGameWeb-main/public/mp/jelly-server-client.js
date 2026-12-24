@@ -1,11 +1,14 @@
 /**
  * Client of the C++ game server (JellyGame-OpenGL/hosts/server).
  *
- * That server, or the app of another player, judges every match. This file only sends the player's input and
- * turns what the server sends into the shapes that jelly-mp-bridge.js already draws:
+ * That server, or the app or browser of one player, judges every match. This file only sends the player's input
+ * and turns what the server sends into the shapes that jelly-mp-bridge.js already draws:
  *  - lobby messages (welcome, ready_update, vote_update, phase_update) -> the bridge's own message types
  *  - world_snapshot, 20 per second -> frame(nowMs), the world at one moment, blended between two snapshots
  *  - game_event, match_result -> notices, effects and standings
+ *
+ * If the server chooses this browser as the judge, a worker (jelly-judge-worker.mjs) runs the match. Its output
+ * goes to the server for the others and is drawn here just like the messages of a server.
  *
  * It touches neither the page nor the WebSocket, so it also runs in Node.
  */
@@ -14,6 +17,8 @@
 
   const HOST_PROTOCOL = 1;
   const MAP_VERSION = 'stage9';
+  // JellyApiVersion() of public/mp/wasm/JellyGameWasm.wasm.
+  const WASM_API_VERSION = 1;
 
   // Snapshots are 50 ms apart. Showing the world this much late leaves two of them to blend between.
   const PLAYBACK_DELAY_MS = 60;
@@ -41,7 +46,7 @@
     player_left: '준비하는 동안 나간 플레이어가 있어 경기를 취소했습니다.',
     loading_timeout: '준비를 끝내지 못한 플레이어가 있어 경기를 취소했습니다.',
     world_failed: '월드를 준비하지 못한 플레이어가 있어 경기를 취소했습니다.',
-    no_eligible_host: '경기를 진행할 앱 참가자가 없습니다. 앱으로 접속한 플레이어가 있어야 시작할 수 있습니다.',
+    no_eligible_host: '이 방에서 경기를 진행할 수 있는 플레이어가 없어 시작할 수 없습니다.',
     host_left: '경기를 진행하던 플레이어가 나가 경기를 취소했습니다.',
     host_stalled: '경기를 진행하던 플레이어의 응답이 없어 경기를 취소했습니다.',
   };
@@ -141,19 +146,29 @@
      * findMode(modeId)    name, icon and colour of a mode, or null
      * onMessage(message)  receives messages in the bridge's own format
      * onSound(kind)       receives the engine event names that UiFlow.handleEvent knows
+     * createJudge()       starts jelly-judge-worker.mjs
      */
-    constructor({ send, serverNow, findMode, onMessage, onSound }) {
+    constructor({ send, serverNow, findMode, onMessage, onSound, createJudge }) {
       this.send = send;
       this.serverNow = serverNow;
       this.findMode = findMode;
       this.onMessage = onMessage;
       this.onSound = onSound;
+      this.createJudge = createJudge;
+      this.match = null;
       this.reset();
     }
 
     /** What a room of the C++ server needs in the join message. The relay server ignores it. */
     static joinFields() {
-      return { hostProtocol: HOST_PROTOCOL, mapVersion: MAP_VERSION, platform: 'web', canHost: false };
+      return {
+        hostProtocol: HOST_PROTOCOL,
+        mapVersion: MAP_VERSION,
+        platform: 'web',
+        canHost: false,
+        canHostWasm: typeof Worker === 'function' && typeof WebAssembly === 'object',
+        wasmApiVersion: WASM_API_VERSION,
+      };
     }
 
     /** The relay server answers a join with relay_welcome, the C++ server with this. */
@@ -167,6 +182,11 @@
       this.phase = 'waiting';
       this.members = [];
       this.standings = [];
+      this.endMatch();
+    }
+
+    endMatch() {
+      this.stopJudge();
       this.match = null;
     }
 
@@ -210,7 +230,7 @@
       this.phase = message.phase;
       this.members = message.players.map((p) => ({ id: p.id, name: p.name, away: !!p.away }));
       if (message.phase === 'waiting') {
-        this.match = null;
+        this.endMatch();
         this.standings = [];
       }
       const out = {
@@ -279,6 +299,7 @@
 
     startMatch(message) {
       const config = message.config;
+      this.endMatch();
       this.standings = [];
       this.match = {
         id: message.matchId,
@@ -299,7 +320,9 @@
         clockOffsetMs: null,
         lastKiller: null,
         speedTier: 0,
+        judge: null,
       };
+      if (message.hostKind === 'web_wasm' && message.hostId === this.playerId) this.startJudge(message);
       this.onMessage({
         type: 'match_assigned',
         selectedModeId: config.mode,
@@ -323,9 +346,15 @@
       switch (message.type) {
         case 'route_commit':
           if (message.playerId === this.playerId) match.routeVersion = message.routeVersion;
+          else if (match.judge) match.judge.unrouted.delete(message.playerId);
           break;
         case 'match_start':
           match.startAtMs = message.startAtMs;
+          if (match.judge) {
+            match.judge.worker.postMessage({
+              type: 'start', delayMs: Math.max(0, message.startAtMs - message.serverTimeMs),
+            });
+          }
           this.onMessage({
             type: 'match_start',
             serverTimeMs: message.serverTimeMs,
@@ -345,17 +374,84 @@
         case 'match_result':
           this.receiveResult(message);
           break;
+        case 'player_input':
+          this.judgeInput(message);
+          break;
         case 'match_aborted':
-          this.match = null;
+          this.endMatch();
           this.notifyCancelled(message.reason);
           break;
         case 'player_left':
           if (message.playerId !== this.playerId) this.notify(`👋 ${this.nameOf(message.playerId)} 님이 퇴장했습니다.`);
           this.members = this.members.filter((m) => m.id !== message.playerId);
+          if (match.judge) match.judge.worker.postMessage({ type: 'player_left', playerId: message.playerId });
           this.onMessage({ type: 'player_left', playerId: message.playerId });
           break;
       }
       return true;
+    }
+
+    // ------------------------------------------------------------------------
+    // Judging for everyone in the room
+    // ------------------------------------------------------------------------
+    startJudge({ config, players }) {
+      const match = this.match;
+      const worker = this.createJudge();
+      match.judge = {
+        worker,
+        loaded: false,
+        rulesVersion: config.rulesVersion,
+        // The server first has to say how it reaches each of the others.
+        unrouted: new Set(players.map((p) => p.id).filter((id) => id !== this.playerId)),
+      };
+      const failed = (reason) => {
+        if (this.match !== match || !match.judge) return;
+        console.error('[JellyServerClient] The judge failed:', reason);
+        this.stopJudge();
+        this.sendForMatch('world_failed');
+      };
+      worker.onerror = (event) => failed(event.message);
+      worker.onmessage = ({ data }) => {
+        if (this.match !== match || !match.judge) return;
+        if (data.type === 'loaded') match.judge.loaded = true;
+        else if (data.type === 'frame') this.receiveJudgement(data);
+        else if (data.type === 'failure') failed(data.message);
+      };
+      worker.postMessage({ type: 'prepare', config, players });
+    }
+
+    stopJudge() {
+      if (!this.match || !this.match.judge) return;
+      this.match.judge.worker.terminate();
+      this.match.judge = null;
+    }
+
+    /** Draws what the worker decided and passes it on. The server announces the result to everyone, also to us. */
+    receiveJudgement({ events, snapshot }) {
+      const pass = (message) => this.send({ ...message, hostGeneration: this.match.generation });
+      for (const event of events) {
+        this.receiveEvent(event);
+        pass(event);
+      }
+      // Every state is complete and at most 26 KB, far below the 64 KB the server accepts. A guest who misses
+      // one gets the next within 50 ms, so a snapshot_request needs no answer.
+      if (snapshot) {
+        this.receiveSnapshot(snapshot);
+        pass(snapshot);
+        if (snapshot.result) pass(snapshot.result);
+      }
+    }
+
+    judgeInput(input) {
+      const { judge } = this.match;
+      if (judge) {
+        judge.worker.postMessage({ type: 'input', input, receivedAtMs: performance.timeOrigin + performance.now() });
+      }
+    }
+
+    /** Call when the page is hidden. A judge may be suspended then, so the server ends its match at once. */
+    pageHidden() {
+      if (this.match && this.match.judge) this.sendForMatch('app_background');
     }
 
     // ------------------------------------------------------------------------
@@ -622,6 +718,7 @@
     }
 
     receiveResult(message) {
+      this.stopJudge();
       this.standings = message.standings;
       this.onMessage({
         type: 'match_result',
@@ -665,15 +762,24 @@
       return !!this.match && !this.match.loadedSent;
     }
 
+    sendForMatch(type, fields) {
+      this.send({ type, matchId: this.match.id, hostGeneration: this.match.generation, ...fields });
+    }
+
+    /** Call when the page can show the match. A judge reports later, once the world exists too. */
     reportLoaded() {
+      const { judge } = this.match;
+      if (judge && (!judge.loaded || judge.unrouted.size > 0)) return;
       this.match.loadedSent = true;
-      this.send({ type: 'world_ready', matchId: this.match.id, hostGeneration: this.match.generation });
+      this.sendForMatch('world_ready', judge && {
+        mapVersion: MAP_VERSION, rulesVersion: judge.rulesVersion, assetsReady: true, routesReady: true,
+      });
     }
 
     /** Call once per frame. jump is true only in the frame in which the button went down. */
     sampleInput(moveX, moveY, jump, nowMs) {
       const match = this.match;
-      if (!match || !match.routeVersion || this.phase !== 'playing' || !this.latest()) return;
+      if (!match || !(match.routeVersion || match.judge) || this.phase !== 'playing' || !this.latest()) return;
       if (jump) match.jumpPending = true;
       const idle = moveX === 0 && moveY === 0 && !match.jumpPending;
       const interval = idle && match.lastInputIdle ? IDLE_INPUT_INTERVAL_MS : INPUT_INTERVAL_MS;
@@ -684,7 +790,7 @@
       const jumpPressed = match.jumpPending;
       match.jumpPending = false;
       if (jumpPressed) match.jumpId++;
-      this.send({
+      const input = {
         version: 1,
         type: 'player_input',
         matchId: match.id,
@@ -695,7 +801,9 @@
         jumpPressed,
         moveX: Math.max(-1, Math.min(1, moveX)),
         moveY: Math.max(-1, Math.min(1, moveY)),
-      });
+      };
+      if (match.judge) this.judgeInput({ ...input, senderId: this.playerId });
+      else this.send(input);
     }
   }
 
