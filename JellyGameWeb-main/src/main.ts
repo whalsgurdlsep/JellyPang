@@ -6,6 +6,8 @@ import type { JellyJson, PlayMapJson, WorldJellyTuple } from './engine/PhysicsWo
 import {
   mat4Invert,
   mat4Mul,
+  mat4TransformPoint,
+  mat4Translate,
   srgbToLinear3,
   type Vec2,
 } from './engine/Math3D.ts';
@@ -338,13 +340,49 @@ async function bootstrap(): Promise<void> {
     }))
   );
 
-  const loadJellyDraw = async (item: JellyRenderJson): Promise<JellyDraw> => ({
-    source: item.draw,
-    baseModel: convertMatrix(item.draw.localToWorld),
-    baseMesh: await renderer.getMesh(content, item.draw.meshFile),
-    start: worldVector(item.position),
-    motion: item.agent?.motion ?? null,
-  });
+  const loadJellyDraw = async (item: JellyRenderJson): Promise<JellyDraw> => {
+    item.draw.castShadows = false;
+    const baseModel = convertMatrix(item.draw.localToWorld);
+    const baseMesh = await renderer.getMesh(content, item.draw.meshFile);
+    const start = worldVector(item.position);
+    const localMat = mat4Mul(
+      mat4Translate({ x: -start.x, y: -start.y, z: -start.z }),
+      baseModel
+    );
+    const bMin = baseMesh.boundsMin;
+    const bMax = baseMesh.boundsMax;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let cx = 0; cx < 2; cx++) {
+      for (let cy = 0; cy < 2; cy++) {
+        for (let cz = 0; cz < 2; cz++) {
+          const pt = mat4TransformPoint(localMat, {
+            x: cx ? bMax.x : bMin.x,
+            y: cy ? bMax.y : bMin.y,
+            z: cz ? bMax.z : bMin.z,
+          });
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.z < minZ) minZ = pt.z;
+          if (pt.z > maxZ) maxZ = pt.z;
+        }
+      }
+    }
+    const spanXZ = Math.max(maxX - minX, maxZ - minZ);
+    return {
+      source: item.draw,
+      baseModel,
+      baseMesh,
+      start,
+      motion: item.agent?.motion ?? null,
+      shadowFootOffsetY: Number.isFinite(minY) ? minY + 0.14 : -0.6,
+      shadowRadius: Number.isFinite(spanXZ) ? Math.max(0.6, Math.min(2.8, spanXZ * 0.42)) : 0.9,
+    };
+  };
 
   const jellyDraws = await Promise.all(scene.jellies.map(loadJellyDraw));
   const spawnedDraws = await Promise.all(scene.map.templates.map(loadJellyDraw));

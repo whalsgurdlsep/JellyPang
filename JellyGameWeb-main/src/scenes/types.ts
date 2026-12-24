@@ -30,6 +30,8 @@ export interface JellyDraw {
   baseMesh: MeshBuffer;
   start: Vec3;
   motion: MotionClipJson | null;
+  shadowFootOffsetY: number;
+  shadowRadius: number;
 }
 
 export interface CameraState {

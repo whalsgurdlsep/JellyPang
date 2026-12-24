@@ -404,8 +404,14 @@ export function renderPlayWorld(
     items.push({ source: item.source, mesh, model, isPlayer: false });
   }
 
+  const npcShadowCandidates: Array<{
+    distSq: number;
+    shadow: Vec4;
+    dir: Vec2;
+  }> = [];
   if (!opts.hideOriginalJellies && !ctx.legacyHideOriginalJellies) {
     const jellies = physics.getJellies();
+    const maxNpcShadowDistSq = 95 * 95;
     for (let i = 0; i < jellies.length; i++) {
       const jelly = jellies[i];
       if (jelly.isConsumed()) continue;
@@ -425,6 +431,23 @@ export function renderPlayWorld(
         if (anim) mesh = anim;
       }
       items.push({ source: visual.source, mesh, model, isPlayer: false });
+
+      const jdx = jelly.position.x - playerPos.x;
+      const jdz = jelly.position.z - playerPos.z;
+      const distSq = jdx * jdx + jdz * jdz;
+      if (distSq <= maxNpcShadowDistSq) {
+        const rLen = Math.hypot(jTrans[0], jTrans[2]);
+        npcShadowCandidates.push({
+          distSq,
+          shadow: {
+            x: jelly.position.x,
+            y: jelly.position.y + visual.shadowFootOffsetY,
+            z: jelly.position.z,
+            w: visual.shadowRadius,
+          },
+          dir: rLen > 1e-4 ? { x: jTrans[0] / rLen, y: jTrans[2] / rLen } : { x: 1, y: 0 },
+        });
+      }
     }
   }
 
@@ -477,7 +500,7 @@ export function renderPlayWorld(
     ctx.mp.selectedModeId === 'eat_battle' &&
     ctx.mp.myEatenUntilMs > ctx.mp.serverNowMs;
   if (!isLocalEaten && status.outcome !== Outcome.Failure) {
-    const footY = playerPos.y - 0.83 * status.modelScale;
+    const footY = playerPos.y - 0.74 * status.modelScale;
     const rLen = Math.hypot(pTransform[0], pTransform[2]);
     dropShadows.push({
       x: playerPos.x,
@@ -523,12 +546,20 @@ export function renderPlayWorld(
       if (dropShadows.length < 16) {
         dropShadows.push({
           x: av.cx,
-          y: av.cy - 0.83 * s,
+          y: av.cy - 0.74 * s,
           z: av.cz,
           w: Math.max(0.85, s * 0.56),
         });
         dropShadowDirs.push({ x: Math.cos(av.cyaw), y: -Math.sin(av.cyaw) });
       }
+    }
+  }
+
+  if (npcShadowCandidates.length > 0 && dropShadows.length < 40) {
+    npcShadowCandidates.sort((a, b) => a.distSq - b.distSq);
+    for (let i = 0; i < npcShadowCandidates.length && dropShadows.length < 40; i++) {
+      dropShadows.push(npcShadowCandidates[i].shadow);
+      dropShadowDirs.push(npcShadowCandidates[i].dir);
     }
   }
 

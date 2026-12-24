@@ -1811,7 +1811,7 @@ export class WebGLRenderer {
     prog.setFloat('shadowDistance', this.settings.shadowDistance);
     const dropList = depthOnly ? undefined : frame.dropShadows;
     const dropDirs = depthOnly ? undefined : frame.dropShadowDirs;
-    const dropCount = dropList ? Math.min(this.isIntegratedGpu ? 8 : 16, dropList.length) : 0;
+    const dropCount = dropList ? Math.min(this.isIntegratedGpu ? 16 : 40, dropList.length) : 0;
     prog.setInt('dropShadowCount', dropCount);
     for (let i = 0; i < dropCount; i++) {
       const ds = dropList![i];
