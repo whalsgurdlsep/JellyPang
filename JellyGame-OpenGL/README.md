@@ -81,7 +81,7 @@ cmake --build build/server-only --config Release --target JellyGameServer
 
 판정에 필요한 데이터 35개는 [hosts/server/content](hosts/server/content)에 있고 빌드할 때 실행 파일 옆으로 복사됩니다. 맵을 바꾸면 [목록](tests/fixtures/core/content-manifest.txt)에 있는 파일을 함께 갱신합니다. 옵션은 `--host`, `--port`, `--content`, `--log`, `--host-policy`와 시험용 `--match-seconds`입니다.
 
-`--host-policy`는 경기를 판정할 곳을 정합니다. 기본값 `internal`은 서버, `app`은 먼저 입장한 Windows·Android 앱, `web`은 전원이 웹인 방에서 WASM으로 판정할 수 있는 먼저 입장한 브라우저입니다. `app`과 `web`은 판정할 참가자가 없으면 경기를 시작하지 않고 대기실로 돌아갑니다.
+`--host-policy`는 경기를 판정할 곳을 정합니다. 기본값 `internal`은 서버, `app`은 먼저 입장한 Windows·Android 앱, `web`은 전원이 웹인 방에서 WASM으로 판정할 수 있는 먼저 입장한 브라우저입니다. `app`과 `web`은 판정할 참가자가 없으면 경기를 시작하지 않고 대기실로 돌아갑니다. 서버가 비정상 종료되면 다시 켜 주는 `RunServer.ps1`에서는 `-HostPolicy auto`처럼 지정합니다.
 
 `auto`는 경기마다 참가자 구성을 보고 다시 정합니다. 앱이 한 대라도 있으면 `app`처럼 앱이, 전원이 웹이면 `web`처럼 브라우저가 판정합니다. 플랫폼을 밝히지 않은 참가자가 있으면 시작하지 않습니다. `auto-fallback`은 여기에 더해, 판정할 참가자가 없고 전원이 서버 판정을 지원한다고 알린 경우 서버가 판정합니다. 두 정책에서 월드를 불러오지 못한 판정자는 방에 다시 들어올 때까지 다른 후보보다 뒤로 밀립니다.
 
