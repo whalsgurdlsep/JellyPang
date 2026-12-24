@@ -433,7 +433,7 @@
         this.receiveEvent(event);
         pass(event);
       }
-      // Every state is complete and at most 26 KB, far below the 64 KB the server accepts. A guest who misses
+      // Every state is complete. The largest in whole matches of 8 was 40 KB, the server accepts 64. A guest who misses
       // one gets the next within 50 ms, so a snapshot_request needs no answer.
       if (snapshot) {
         this.receiveSnapshot(snapshot);
