@@ -22,6 +22,9 @@ WebsocketServer/WebsocketServer/JellygameWeb-main/
 # Personal work notes & QA logs
 WebsocketServer/WebsocketServer/AntigravityMemo.csv
 WebsocketServer/WebsocketServer/logs/
+WebsocketServerCpp/build/
+WebsocketServerCpp/logs/
+WebsocketServerCpp/third_party/boost-*/
 **/logs/*.jsonl
 
 # OS / Editor

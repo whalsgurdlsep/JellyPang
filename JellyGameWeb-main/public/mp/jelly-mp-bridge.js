@@ -1930,6 +1930,10 @@
       requiredMajority: 2,
       readyPlayerIds: [],
       myReady: false,
+      loadingToken: 0,
+      loadedCount: 0,
+      loadedPlayerIds: [],
+      loadingReadySentToken: -1,
       votes: {},
       myVotedModeId: null,
       rouletteTickets: [],
@@ -2288,6 +2292,7 @@
         case 'waiting': return '대기 중';
         case 'voting': return '투표 중';
         case 'roulette': return '룰렛 추첨';
+        case 'loading': return '월드 준비 중';
         case 'countdown': return '카운트다운';
         case 'playing': return modeName ? `진행 중 · ${modeName}` : '진행 중';
         case 'ended': return '종료 중';
@@ -2884,8 +2889,17 @@
             rBtn.textContent = `⏳ 최소 ${minPlayers}명부터 투표 시작 가능`;
           }
         } else if (hasCountdown) {
-          if (titleEl) titleEl.textContent = `🔥 ${sec}초 후 모드 투표가 시작됩니다!`;
-          if (subEl) subEl.textContent = '과반수가 투표 시작에 동의했습니다. 도중에 인원이 나가면 다시 시작 준비로 돌아갑니다.';
+          const allReadyNow = readyCount >= playerCount;
+          if (titleEl) {
+            titleEl.textContent = allReadyNow
+              ? '⚡ 전원 준비 완료! 곧 모드 투표가 시작됩니다!'
+              : `🔥 ${sec}초 후 모드 투표가 시작됩니다!`;
+          }
+          if (subEl) {
+            subEl.textContent = allReadyNow
+              ? '모든 플레이어가 준비를 마쳤습니다!'
+              : '과반수가 투표 시작에 동의했습니다. 전원이 동의하면 즉시 시작됩니다!';
+          }
           if (barWrap) barWrap.style.display = '';
           if (barEl) barEl.style.width = `${pct}%`;
           if (statusEl) statusEl.textContent = `✅ 시작 동의 ${readyCount} / ${playerCount}명 (과반수 ${required}명 달성!)`;
@@ -2896,7 +2910,7 @@
           }
         } else {
           if (titleEl) titleEl.textContent = `✋ 투표 시작 준비 (${playerCount}명 대기 중)`;
-          if (subEl) subEl.textContent = `현재 ${playerCount}명 중 과반수(${required}명 이상)가 '투표하자!'를 누르면 카운트다운이 시작됩니다.`;
+          if (subEl) subEl.textContent = `현재 ${playerCount}명 중 과반수(${required}명) 동의 시 5초 후, 전원 동의 시 즉시 투표가 시작됩니다.`;
           if (barWrap) barWrap.style.display = 'none';
           if (statusEl) statusEl.textContent = `시작 동의 현황: ${readyCount} / ${playerCount}명 (과반수 ${required}명 필요)`;
           if (rBtn) {
@@ -3001,6 +3015,56 @@
           } else {
             resEl.textContent = '🎰 투표권 룰렛이 돌아가는 중...';
           }
+        }
+        return;
+      }
+
+      // 4.5) All-players-loaded barrier before 3 · 2 · 1 · START!
+      if (state.phase === 'loading') {
+        const activePlayers = state.players.filter((p) => !p.disconnected);
+        const totalCnt = Math.max(1, activePlayers.length);
+        const loadedSet = new Set(state.loadedPlayerIds || []);
+        let loadedCnt = 0;
+        for (const p of activePlayers) {
+          if (loadedSet.has(p.id) || p.isLoaded) loadedCnt++;
+        }
+        const pct = Math.max(8, Math.min(100, Math.round((loadedCnt / totalCnt) * 100)));
+        const remSec = state.phaseEndsAtMs ? Math.max(1, Math.ceil((state.phaseEndsAtMs - now) / 1000)) : 8;
+        const mode = state.selectedMode || findMode(state.selectedModeId);
+
+        if (state.renderedOverlayPhase !== 'loading') {
+          state.renderedOverlayPhase = 'loading';
+          elMatchOverlay.className = 'mp-match-overlay';
+          elMatchOverlay.innerHTML = `
+            <div class="mp-stage-card">
+              <span class="mp-stage-badge" id="mp-load-badge">⏳ 월드 동기화 중</span>
+              <h2 class="mp-stage-title" id="mp-load-title">모든 플레이어의 로딩 완료를 기다리는 중...</h2>
+              <p class="mp-stage-sub" id="mp-load-sub"></p>
+              <div class="mp-timer-bar-wrap"><div class="mp-timer-bar-fill" id="mp-load-bar" style="width:${pct}%"></div></div>
+              <div class="mp-ready-status" id="mp-load-status"></div>
+              <div class="mp-waiting-players" id="mp-load-players"></div>
+            </div>
+          `;
+        }
+
+        const badgeEl = document.getElementById('mp-load-badge');
+        const subEl = document.getElementById('mp-load-sub');
+        const barEl = document.getElementById('mp-load-bar');
+        const statusEl = document.getElementById('mp-load-status');
+        const lpEl = document.getElementById('mp-load-players');
+
+        if (badgeEl) badgeEl.textContent = mode ? `${mode.icon} ${mode.name} · 월드 준비` : '⏳ 월드 동기화 중';
+        if (subEl) subEl.textContent = `전원 로딩이 완료되면 동시에 카운트다운이 시작됩니다. (최대 ${remSec}초 대기)`;
+        if (barEl) barEl.style.width = `${pct}%`;
+        if (statusEl) statusEl.textContent = `월드 준비 완료: ${loadedCnt} / ${totalCnt}명`;
+        if (lpEl) {
+          lpEl.innerHTML = activePlayers
+            .map((p) => {
+              const isL = loadedSet.has(p.id) || p.isLoaded;
+              const crown = p.id === state.hostId ? '👑 ' : '';
+              return `<span class="mp-waiting-chip${isL ? ' ready' : ''}">${isL ? '✅ 준비됨' : '⏳ 로딩 중'} · ${crown}${p.name}${p.id === state.myId ? ' (나)' : ''}</span>`;
+            })
+            .join('');
         }
         return;
       }
@@ -3137,6 +3201,7 @@
       'state',
       'ready_vote',
       'vote_mode',
+      'client_loaded',
       'jelly_eat',
       'world_jelly_eat',
       'bump_contact',
@@ -3207,6 +3272,7 @@
         targetScaleLevel: state.targetScaleLevel,
         worldMatchId: state.worldMatchId,
         worldSeed: state.worldSeed,
+        loadingToken: state.loadingToken,
         rouletteTickets: state.rouletteTickets,
         winningTicketIndex: state.winningTicketIndex,
         winnerName: state.winnerName,
@@ -3260,6 +3326,14 @@
         state.readyPlayerIds = [];
         state.myReady = false;
       }
+      if (typeof msg.loadingToken === 'number') state.loadingToken = msg.loadingToken;
+      if (typeof msg.loadedCount === 'number') state.loadedCount = msg.loadedCount;
+      if (Array.isArray(msg.loadedPlayerIds)) {
+        state.loadedPlayerIds = msg.loadedPlayerIds;
+      } else if (state.phase !== 'loading') {
+        state.loadedPlayerIds = [];
+        state.loadedCount = 0;
+      }
       if (Array.isArray(msg.rouletteTickets)) state.rouletteTickets = msg.rouletteTickets;
       if (typeof msg.winningTicketIndex === 'number') state.winningTicketIndex = msg.winningTicketIndex;
       if (msg.winnerName !== undefined) state.winnerName = msg.winnerName;
@@ -3301,6 +3375,10 @@
         state.winnerName = null;
         state.worldMatchId = null;
         state.worldSeed = null;
+        state.loadingToken = 0;
+        state.loadedCount = 0;
+        state.loadedPlayerIds = [];
+        state.loadingReadySentToken = -1;
         state.survivalKeys.clear();
         bridgeFlags.hideOriginalJellies = false;
         if (!hasSceneManagerApi()) {
@@ -3320,6 +3398,9 @@
         setStoredRejoinRoom(null);
       }
       syncMultiplayerToEngine();
+      if (state.phase === 'loading') {
+        checkAndReportClientLoaded();
+      }
     }
 
     function syncSnapshot(players) {
@@ -3415,6 +3496,10 @@
       state.rttMs = null;
       state.phase = 'waiting';
       state.phaseEndsAtMs = null;
+      state.loadingToken = 0;
+      state.loadedCount = 0;
+      state.loadedPlayerIds = [];
+      state.loadingReadySentToken = -1;
       state.selectedModeId = null;
       state.selectedMode = null;
       state.myEatenUntilMs = 0;
@@ -3435,6 +3520,9 @@
       }
       bridgeFlags.forcePlayerColor = null;
       syncMultiplayerToEngine();
+      if (state.phase === 'loading') {
+        checkAndReportClientLoaded();
+      }
     }
 
     function handleGameMessage(msg) {
@@ -3577,6 +3665,9 @@
               state.readyPlayerIds = msg.readyPlayerIds;
               state.myReady = !!(state.myId && msg.readyPlayerIds.includes(state.myId));
             }
+            if (typeof msg.loadingToken === 'number') state.loadingToken = msg.loadingToken;
+            if (typeof msg.loadedCount === 'number') state.loadedCount = msg.loadedCount;
+            if (Array.isArray(msg.loadedPlayerIds)) state.loadedPlayerIds = msg.loadedPlayerIds;
             if (msg.phaseEndsAtMs !== undefined) state.phaseEndsAtMs = msg.phaseEndsAtMs;
             if (msg.matchStartedAtMs !== undefined) state.matchStartedAtMs = msg.matchStartedAtMs;
             if (msg.matchEndsAtMs !== undefined) state.matchEndsAtMs = msg.matchEndsAtMs;
@@ -3993,6 +4084,9 @@
       void refreshRoomsFromApi();
       updateUiChrome();
       syncMultiplayerToEngine();
+      if (state.phase === 'loading') {
+        checkAndReportClientLoaded();
+      }
     }
 
     function selectOrSwitchServer(rawServerId) {
@@ -4135,7 +4229,10 @@
     });
 
     setInterval(() => {
-      if (state.connected) sendCurrentStateNow();
+      if (state.connected) {
+        checkAndReportClientLoaded();
+        sendCurrentStateNow();
+      }
     }, 150);
 
     setInterval(() => {
@@ -4150,6 +4247,37 @@
     // 5. Screen Transition Watcher + 20Hz Sync + 3D/2D Render Loop
     // ============================================================================
     let prevLoopMs = performance.now();
+
+    function checkAndReportClientLoaded() {
+      if (!state.connected || state.phase !== 'loading') return;
+      const token = state.loadingToken || state.phaseEndsAtMs || 1;
+      if (state.loadingReadySentToken === token) return;
+
+      const dbg = window.__jellyDebug;
+      if (!dbg || typeof dbg.getScreen !== 'function') return;
+      const curScreen = dbg.getScreen();
+      const isRestarting = !!(typeof dbg.isRestarting === 'function' && dbg.isRestarting());
+      // Wait until Prologue & initial GameLoading PhysicsWorld creation have finished
+      if (curScreen < 8 || isRestarting) return;
+
+      // Pre-initialize mode-specific world / meshes before reporting loaded
+      if (state.selectedModeId === 'classic' || state.selectedModeId === 'eat_battle') {
+        if (typeof dbg.prepareMatchWorld === 'function' && state.worldMatchId !== null) {
+          if (!dbg.prepareMatchWorld(state.worldMatchId, state.worldSeed)) return;
+        }
+      } else if (state.selectedModeId === 'survival' || state.selectedModeId === 'color_paint') {
+        if (bearRenderer.gl && bearRenderer.program && !bearRenderer.ready) {
+          if (!bearRenderer.loading) void bearRenderer.ensureAssetsLoaded();
+          return;
+        }
+      }
+
+      state.loadingReadySentToken = token;
+      sendGameToHost({
+        type: 'client_loaded',
+        loadingToken: state.loadingToken,
+      });
+    }
 
     function sendCurrentStateNow(fromBgPhysics = false) {
       if (!state.connected) return;
@@ -4407,13 +4535,14 @@
       }
       applyMode4PaintLocks(status);
 
-      if (screen >= 6 && !state.inStageFlow) {
+      const isRestarting = !!(dbg.isRestarting && dbg.isRestarting());
+      if (screen >= 8 && !isRestarting && !state.inStageFlow) {
         state.inStageFlow = true;
         state.clearSent = false;
         connectToSelectedServer();
       }
 
-      if (state.inStageFlow && state.prevScreen >= 6 && screen <= 2) {
+      if (state.inStageFlow && screen <= 2) {
         leaveStage();
       }
 
@@ -4465,6 +4594,9 @@
         }
         state.prevPos = { x: pos.x, y: pos.y, z: pos.z };
 
+        if (state.phase === 'loading') {
+          checkAndReportClientLoaded();
+        }
         if (nowMs - state.lastSendAt >= 50) {
           sendCurrentStateNow();
         }

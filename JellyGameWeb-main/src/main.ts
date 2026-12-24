@@ -977,6 +977,15 @@ async function bootstrap(): Promise<void> {
       sceneContext.localBump.stunUntilMs = 0;
       sceneContext.localBump.pendingHopVy = 0;
     },
+    prepareMatchWorld: (matchId: number, matchSeed?: number | null) => {
+      if (restarting || !ui.hasWorld()) return false;
+      if (matchId != null && sceneContext.preparedWorldMatchId !== matchId) {
+        const resolvedSeed = ((matchSeed ?? matchId) >>> 0) || 1;
+        game.resetMatchWorld(resolvedSeed);
+        sceneContext.preparedWorldMatchId = matchId;
+      }
+      return true;
+    },
     exportWorldJellies: (expectedMatchId?: number | null) => {
       if (expectedMatchId != null && sceneContext.preparedWorldMatchId !== expectedMatchId) {
         return null;

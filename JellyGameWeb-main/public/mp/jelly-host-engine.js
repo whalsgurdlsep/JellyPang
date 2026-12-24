@@ -6,9 +6,11 @@
   const SYNC_INTERVAL_MS = 50; // 20Hz authoritative host snapshot & simulation tick
   const MIN_PLAYERS_TO_START = 2;
   const WAIT_COUNTDOWN_MS = 5000;
+  const WAIT_FAST_FINISH_MS = 1000;
   const VOTING_DURATION_MS = 10000;
   const VOTING_FAST_FINISH_MS = 1500;
   const ROULETTE_DURATION_MS = 4500;
+  const LOADING_MAX_WAIT_MS = 8000;
   const COUNTDOWN_DURATION_MS = 3400;
   const MATCH_DURATION_MS = 150000;
   const SURVIVAL_DURATION_MS = 240000;
@@ -402,12 +404,14 @@
 
     _createFreshRoomState() {
       return {
-        phase: 'waiting', // waiting | voting | roulette | countdown | playing | ended
+        phase: 'waiting', // waiting | voting | roulette | loading | countdown | playing | ended
         phaseEndsAtMs: null,
         matchStartedAtMs: null,
         matchEndsAtMs: null,
         selectedModeId: null,
         readyPlayers: new Set(),
+        loadedPlayers: new Set(),
+        loadingToken: 0,
         votes: new Map(), // playerId -> modeId
         rouletteTickets: [],
         winningTicketIndex: null,
@@ -453,6 +457,7 @@
         shieldUntilMs: 0,
         votedModeId: null,
         isReady: false,
+        isLoaded: false,
         alive: true,
         disconnected: false,
         disconnectedAtMs: 0,
@@ -524,6 +529,7 @@
       this.room.targetScaleLevel = cs.targetScaleLevel || this.room.targetScaleLevel;
       this.room.worldMatchId = typeof cs.worldMatchId === 'number' ? cs.worldMatchId : null;
       this.room.worldSeed = typeof cs.worldSeed === 'number' ? cs.worldSeed : null;
+      this.room.loadingToken = typeof cs.loadingToken === 'number' ? cs.loadingToken : 0;
       this.room.rouletteTickets = Array.isArray(cs.rouletteTickets) ? cs.rouletteTickets.slice() : [];
       this.room.winningTicketIndex = typeof cs.winningTicketIndex === 'number' ? cs.winningTicketIndex : null;
       this.room.winnerName = cs.winnerName || null;
@@ -557,6 +563,7 @@
           rec.shieldUntilMs = cp.shieldUntilMs || 0;
           rec.votedModeId = cp.votedModeId || null;
           rec.isReady = !!cp.isReady;
+          rec.isLoaded = !!cp.isLoaded;
           rec.alive = cp.alive !== false;
           rec.disconnected = !!cp.disconnected;
           rec.survivalJelliesEaten = cp.survivalProgress || 0;
@@ -567,8 +574,13 @@
           if (rec.clearRank > this.room.clearedCount) this.room.clearedCount = rec.clearRank;
         }
         if (rec.isReady) this.room.readyPlayers.add(rec.id);
+        if (rec.isLoaded) this.room.loadedPlayers.add(rec.id);
         if (rec.votedModeId) this.room.votes.set(rec.id, rec.votedModeId);
         this.players.set(rec.id, rec);
+      }
+
+      if (this.room.phase === 'loading' && this.room.selectedModeId === 'color_paint') {
+        void ensurePlayMapLoaded();
       }
 
       // Reconstruct Mode 3 survival state from cached snapshot
@@ -1043,6 +1055,7 @@
       }
 
       this.room.readyPlayers.delete(peerId);
+      this.room.loadedPlayers.delete(peerId);
       this.room.votes.delete(peerId);
 
       this._evaluateDepartureRollback(peerId, displayName, wasReady, hadVoted, nowMs);
@@ -1076,11 +1089,22 @@
             this._emitToAll(this._buildReadyPayload(nowMs, null));
           }
         }
-      } else if (this.room.phase === 'voting' || this.room.phase === 'roulette' || this.room.phase === 'countdown') {
+      } else if (
+        this.room.phase === 'voting' ||
+        this.room.phase === 'roulette' ||
+        this.room.phase === 'loading' ||
+        this.room.phase === 'countdown'
+      ) {
         if (remaining < MIN_PLAYERS_TO_START || wasReady || hadVoted) {
           this._resetRoomToWaiting();
           this._emitToAll(
             this._buildPhasePayload(nowMs, `↩️ 진행 도중 ${departedName} 님이 퇴장하여 시작 준비 단계로 되돌아갔습니다.`)
+          );
+        } else if (this.room.phase === 'loading' && this._areAllActivePlayersLoaded()) {
+          this._transitionToCountdown(nowMs);
+          const mode = findMode(this.room.selectedModeId);
+          this._emitToAll(
+            this._buildPhasePayload(nowMs, `⏱️ 모든 플레이어 로딩 완료! [${mode ? mode.name : this.room.selectedModeId}] 곧 시작합니다!`)
           );
         }
       } else if (this.room.phase === 'playing' && this.room.selectedModeId === 'survival') {
@@ -1157,6 +1181,10 @@
 
         case 'vote_mode':
           this._handleVoteMode(p, payload.modeId, nowMs);
+          break;
+
+        case 'client_loaded':
+          this._handleClientLoaded(p, payload, nowMs);
           break;
 
         case 'jelly_eat':
@@ -1297,8 +1325,15 @@
       }
 
       const req = requiredMajority(this.players.size);
+      const allReady = this.players.size >= MIN_PLAYERS_TO_START && this.room.readyPlayers.size >= this.players.size;
       let notice = null;
-      if (this.room.readyPlayers.size >= req) {
+      if (allReady) {
+        const fastEndsAt = nowMs + WAIT_FAST_FINISH_MS;
+        if (this.room.phaseEndsAtMs === null || this.room.phaseEndsAtMs > fastEndsAt) {
+          this.room.phaseEndsAtMs = fastEndsAt;
+          notice = `⚡ 전원(${this.room.readyPlayers.size}/${this.players.size}명) 준비 완료! 잠시 후 모드 투표를 시작합니다!`;
+        }
+      } else if (this.room.readyPlayers.size >= req) {
         if (this.room.phaseEndsAtMs === null) {
           this.room.phaseEndsAtMs = nowMs + WAIT_COUNTDOWN_MS;
           notice = `🔥 과반수(${this.room.readyPlayers.size}/${this.players.size}명)가 동의했습니다! 5초 후 모드 투표를 시작합니다!`;
@@ -1514,9 +1549,25 @@
         this._transitionToRoulette(nowMs);
         this._emitToAll(this._buildPhasePayload(nowMs, '🎰 투표권 중에서 게임 모드를 추첨합니다!'));
       } else if (this.room.phase === 'roulette' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
-        this._transitionToCountdown(nowMs);
+        this._transitionToLoading(nowMs);
         const mode = findMode(this.room.selectedModeId);
-        this._emitToAll(this._buildPhasePayload(nowMs, `⏱️ [${mode ? mode.name : this.room.selectedModeId}] 선택 완료! 곧 시작합니다!`));
+        this._emitToAll(
+          this._buildPhasePayload(nowMs, `⏳ [${mode ? mode.name : this.room.selectedModeId}] 선택 완료! 플레이어 월드 로딩을 확인합니다...`)
+        );
+      } else if (this.room.phase === 'loading') {
+        if (this._areAllActivePlayersLoaded()) {
+          this._transitionToCountdown(nowMs);
+          const mode = findMode(this.room.selectedModeId);
+          this._emitToAll(
+            this._buildPhasePayload(nowMs, `⏱️ 모든 플레이어 로딩 완료! [${mode ? mode.name : this.room.selectedModeId}] 곧 시작합니다!`)
+          );
+        } else if (this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
+          this._transitionToCountdown(nowMs);
+          const mode = findMode(this.room.selectedModeId);
+          this._emitToAll(
+            this._buildPhasePayload(nowMs, `⏱️ [${mode ? mode.name : this.room.selectedModeId}] 곧 시작합니다!`)
+          );
+        }
       } else if (this.room.phase === 'countdown' && this.room.phaseEndsAtMs !== null && nowMs >= this.room.phaseEndsAtMs) {
         this._transitionToPlaying(nowMs);
         const mode = findMode(this.room.selectedModeId);
@@ -1597,6 +1648,8 @@
       this.room.matchEndsAtMs = null;
       this.room.selectedModeId = null;
       this.room.readyPlayers.clear();
+      this.room.loadedPlayers.clear();
+      this.room.loadingToken = 0;
       this.room.votes.clear();
       this.room.rouletteTickets = [];
       this.room.winningTicketIndex = null;
@@ -1619,6 +1672,7 @@
           continue;
         }
         p.isReady = false;
+        p.isLoaded = false;
         p.votedModeId = null;
         p.cleared = false;
         p.clearRank = 0;
@@ -1687,6 +1741,67 @@
       this.room.phaseEndsAtMs = nowMs + ROULETTE_DURATION_MS;
     }
 
+    _areAllActivePlayersLoaded() {
+      if (this.room.selectedModeId === 'color_paint' && !navCache.loaded) {
+        void ensurePlayMapLoaded();
+        return false;
+      }
+      let activeCount = 0;
+      for (const p of this.players.values()) {
+        if (p.disconnected) continue;
+        activeCount++;
+        if (!this.room.loadedPlayers.has(p.id)) return false;
+      }
+      return activeCount > 0;
+    }
+
+    _handleClientLoaded(p, payload, nowMs) {
+      if (this.room.phase !== 'loading') return;
+      if (
+        payload &&
+        typeof payload.loadingToken === 'number' &&
+        this.room.loadingToken > 0 &&
+        payload.loadingToken !== this.room.loadingToken
+      ) {
+        return;
+      }
+      const already = this.room.loadedPlayers.has(p.id);
+      this.room.loadedPlayers.add(p.id);
+      p.isLoaded = true;
+
+      if (this._areAllActivePlayersLoaded()) {
+        this._transitionToCountdown(nowMs);
+        const mode = findMode(this.room.selectedModeId);
+        this._emitToAll(
+          this._buildPhasePayload(nowMs, `⏱️ 모든 플레이어 로딩 완료! [${mode ? mode.name : this.room.selectedModeId}] 곧 시작합니다!`)
+        );
+      } else if (!already) {
+        this._emitToAll(this._buildPhasePayload(nowMs, null));
+      }
+    }
+
+    _transitionToLoading(nowMs) {
+      this.room.phase = 'loading';
+      this.room.loadingToken = nowMs;
+      this.room.phaseEndsAtMs = nowMs + LOADING_MAX_WAIT_MS;
+      this.room.loadedPlayers.clear();
+      for (const p of this.players.values()) {
+        p.isLoaded = false;
+      }
+
+      // Pre-assign match world seed during loading so every client can initialize PhysicsWorld before 3-2-1 START
+      if (this.room.selectedModeId === 'classic' || this.room.selectedModeId === 'eat_battle') {
+        this.room.worldMatchId = nowMs;
+        this.room.worldSeed = ((nowMs ^ 0x9e3779b9) >>> 0) || 1;
+      } else {
+        this.room.worldMatchId = null;
+        this.room.worldSeed = null;
+        if (this.room.selectedModeId === 'color_paint') {
+          void ensurePlayMapLoaded();
+        }
+      }
+    }
+
     _transitionToCountdown(nowMs) {
       this.room.phase = 'countdown';
       this.room.phaseEndsAtMs = nowMs + COUNTDOWN_DURATION_MS;
@@ -1713,8 +1828,8 @@
       this.room.phaseEndsAtMs = this.room.matchEndsAtMs;
 
       if (this.room.selectedModeId === 'classic' || this.room.selectedModeId === 'eat_battle') {
-        this.room.worldMatchId = nowMs;
-        this.room.worldSeed = ((nowMs ^ 0x9e3779b9) >>> 0) || 1;
+        if (!this.room.worldMatchId) this.room.worldMatchId = nowMs;
+        if (!this.room.worldSeed) this.room.worldSeed = ((this.room.worldMatchId ^ 0x9e3779b9) >>> 0) || 1;
       } else {
         this.room.worldMatchId = null;
         this.room.worldSeed = null;
@@ -2687,6 +2802,7 @@
         shieldUntilMs: p.shieldUntilMs,
         votedModeId: p.votedModeId,
         isReady: p.isReady,
+        isLoaded: !!p.isLoaded,
         alive: p.alive,
         disconnected: !!p.disconnected,
         survivalProgress: p.survivalJelliesEaten,
@@ -2797,6 +2913,9 @@
         readyCount: this.room.readyPlayers.size,
         requiredMajority: requiredMajority(this.players.size),
         readyPlayerIds: Array.from(this.room.readyPlayers),
+        loadingToken: this.room.loadingToken,
+        loadedCount: this.room.loadedPlayers.size,
+        loadedPlayerIds: Array.from(this.room.loadedPlayers),
         rouletteTickets: this.room.rouletteTickets,
         winningTicketIndex: this.room.winningTicketIndex,
         winnerId: this.room.winnerId,
@@ -2859,6 +2978,9 @@
         readyCount: this.room.readyPlayers.size,
         requiredMajority: requiredMajority(this.players.size),
         readyPlayerIds: Array.from(this.room.readyPlayers),
+        loadingToken: this.room.loadingToken,
+        loadedCount: this.room.loadedPlayers.size,
+        loadedPlayerIds: Array.from(this.room.loadedPlayers),
         winnerName: this.room.winnerName,
         survival: this._buildSurvivalDto(),
         colorPaint: this._buildColorPaintDto(),
