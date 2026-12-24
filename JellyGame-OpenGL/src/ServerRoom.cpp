@@ -174,13 +174,18 @@ void ServerRoom::ReceiveForMatch(const std::string& playerId, const Json& messag
     } else if (type == "world_ready") {
         if (Judges(playerId)) {
             if (!match->relay->ConfirmsWorld(message)) {
+                clients[playerId].failedToJudge = true;
                 rules.CancelMatch(match->generation, "world_failed", now);
                 return;
             }
+            match->judgeReady = true;
             rules.ServerLoaded(match->generation, now);
         }
         rules.PlayerLoaded(playerId, match->generation, now);
     } else if (type == "world_failed") {
+        if (Judges(playerId)) {
+            clients[playerId].failedToJudge = true;
+        }
         rules.CancelMatch(match->generation, "world_failed", now);
     } else if (type == "route_request" || type == "route_query") {
         // The judge has a route to every guest and names the one it means.
@@ -366,6 +371,9 @@ void ServerRoom::Apply(const RoomEvent& event, TimePoint now)
     case Kind::MatchCancelled:
         callbacks.log(rules.Id() + ": match cancelled: " + event.reason);
         if (match) {
+            if (match->relay && !match->judgeReady && event.reason == "loading_timeout") {
+                clients[match->relay->JudgeId()].failedToJudge = true;
+            }
             auto aborted = ForMatch("match_aborted");
             aborted["reason"] = event.reason;
             Broadcast(aborted);
@@ -387,11 +395,11 @@ void ServerRoom::PrepareMatch(TimePoint now)
         match->id = plan.matchId;
         match->mode = plan.mode;
         match->generation = plan.generation;
-        if (options.hostPolicy == HostPolicy::Internal) {
+        const auto choice = SelectHost(options.hostPolicy, plan.players, clients);
+        if (choice.kind == HostKind::Server) {
             match->runner = std::make_unique<MatchRunner>(content, config, plan.players, callbacks.wake);
         } else {
-            const auto choice = SelectHost(options.hostPolicy, plan.players, clients);
-            if (choice.playerId.empty()) {
+            if (choice.kind == HostKind::Nobody) {
                 callbacks.log(rules.Id() + ": nobody can judge " + plan.matchId + ": " + choice.reason);
                 rules.CancelMatch(plan.generation, "no_eligible_host", now);
                 return;
@@ -403,7 +411,7 @@ void ServerRoom::PrepareMatch(TimePoint now)
         assignment.update({{"room", rules.Id()}, {"roomId", rules.Id()}, {"hostId", serverId},
             {"config", JellyCore::Encode(config)}, {"players", Json::array()}});
         if (match->relay) {
-            assignment.update({{"hostKind", options.hostPolicy == HostPolicy::WebOnly ? "web_wasm" : "app"},
+            assignment.update({{"hostKind", choice.kind == HostKind::Browser ? "web_wasm" : "app"},
                 {"hostId", match->relay->JudgeId()}});
         }
         for (const auto& player : plan.players) {
@@ -424,8 +432,8 @@ void ServerRoom::PrepareMatch(TimePoint now)
         }
         callbacks.log(rules.Id() + ": prepared " + plan.matchId + " (" + plan.mode + ", " +
             std::to_string(plan.players.size()) + " players, judged by " +
-            (!match->relay ? "the server" : (options.hostPolicy == HostPolicy::WebOnly ? "the browser of " : "the app of ") +
-                match->relay->JudgeId()) + ")");
+            (!match->relay ? "the server" : (choice.kind == HostKind::Browser ? "the browser of " : "the app of ") +
+                choice.playerId) + (choice.reason.empty() ? "" : "; " + choice.reason) + ")");
     } catch (const std::exception& error) {
         callbacks.log(rules.Id() + ": cannot prepare a match: " + error.what());
         rules.CancelMatch(plan.generation, "server_error", now);

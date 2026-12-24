@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -109,12 +110,14 @@ int main(int argc, char** argv)
             } else if (option == "--log") {
                 file.emplace(value);
             } else if (option == "--host-policy") {
-                const auto policy = value.u8string();
-                if (policy != "internal" && policy != "app" && policy != "web") {
+                using JellyServer::HostPolicy;
+                const std::map<std::string, HostPolicy> policies{{"internal", HostPolicy::Internal}, {"app", HostPolicy::AppOnly},
+                    {"web", HostPolicy::WebOnly}, {"auto", HostPolicy::Auto}, {"auto-fallback", HostPolicy::AutoFallback}};
+                const auto policy = policies.find(value.u8string());
+                if (policy == policies.end()) {
                     throw Usage{};
                 }
-                settings.hostPolicy = policy == "app" ? JellyServer::HostPolicy::AppOnly :
-                    policy == "web" ? JellyServer::HostPolicy::WebOnly : JellyServer::HostPolicy::Internal;
+                settings.hostPolicy = policy->second;
             } else if (option == "--match-seconds") {
                 settings.matchSeconds = Number(value.u8string(), 1, 3600);
             } else {
@@ -152,7 +155,7 @@ int main(int argc, char** argv)
         return interrupted ? 0 : 1;
     } catch (const Usage&) {
         std::cerr << "Usage: JellyGameServer [--port <1-65535>] [--host <IPv4>] [--content <folder>] "
-                     "[--log <folder>] [--host-policy <internal|app|web>] [--match-seconds <1-3600, for testing>]\n";
+                     "[--log <folder>] [--host-policy <internal|app|web|auto|auto-fallback>] [--match-seconds <1-3600, for testing>]\n";
         return 2;
     } catch (const std::exception& error) {
         std::cerr << "JellyGameServer: " << error.what() << '\n';

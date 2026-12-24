@@ -571,6 +571,42 @@ void JudgeSelection()
         "A browser judges where it must not");
     Check(SelectHost(browsers, players, {{"p10", wasm}, {"p2", web}, {"p3", windows}}).reason ==
         "p2 cannot host, p3 is no browser", "Wrong explanation for browsers");
+
+    // An app goes first. Only browsers among themselves need one that can judge.
+    const auto automatic = HostPolicy::Auto, fallback = HostPolicy::AutoFallback;
+    for (const auto policy : {automatic, fallback}) {
+        Check(choose({wasm, wasm, windows}, policy) == "p3" && choose({wasm, android, windows}, policy) == "p2" &&
+            choose({unable, wasm, windows}, policy) == "p3" && choose({windowsWasm, wasm, wasm}, policy) == "p10" &&
+            choose({web, wasm, wasm}, policy) == "p2" && choose({wasm, wasm, wasm}, policy) == "p10", "Wrong automatic judge");
+        Check(choose({web, web, web}, policy).empty() && choose({unable, wasm, wasm}, policy).empty() &&
+            choose({unknown, wasm, wasm}, policy).empty() && choose({unknown, windows, wasm}, policy).empty() &&
+            choose({windows, wasm}, policy).empty() && choose({}, policy).empty(), "Someone judges in an unclear room");
+    }
+
+    // The server steps in only if it may and everyone accepts it.
+    const auto kind = [&](std::vector<ClientInfo> infos, HostPolicy policy, bool accept = true) {
+        std::map<std::string, ClientInfo> clients;
+        for (std::size_t i = 0; i < infos.size(); ++i) {
+            infos[i].supportsServerHost = accept || i != 1;
+            clients[players[i].id] = infos[i];
+        }
+        return SelectHost(policy, players, clients).kind;
+    };
+    Check(kind({web, web, web}, HostPolicy::Internal, false) == HostKind::Server &&
+        kind({web, web, web}, fallback) == HostKind::Server && kind({web, unable, wasm}, fallback) == HostKind::Server,
+        "Server does not judge");
+    Check(kind({web, web, web}, fallback, false) == HostKind::Nobody && kind({web, web, web}, automatic) == HostKind::Nobody &&
+        kind({unknown, web, web}, fallback) == HostKind::Nobody && kind({web, web, web}, browsers) == HostKind::Nobody,
+        "Server judges where it must not");
+    Check(kind({web, web, wasm}, fallback) == HostKind::Browser && kind({web, wasm, windows}, fallback) == HostKind::App,
+        "Server judges instead of a player");
+
+    // Whoever failed to load a world waits behind everyone else, also behind the server.
+    auto brokenApp = windows, brokenWasm = wasm;
+    brokenApp.failedToJudge = brokenWasm.failedToJudge = true;
+    Check(choose({brokenApp, wasm, android}, automatic) == "p3" && choose({brokenWasm, web, wasm}, automatic) == "p3" &&
+        choose({brokenApp, wasm, wasm}, automatic) == "p10" && choose({brokenWasm, web, brokenWasm}, automatic) == "p10" &&
+        kind({brokenApp, wasm, wasm}, fallback) == HostKind::Server, "Wrong judge after a failure");
 }
 }
 

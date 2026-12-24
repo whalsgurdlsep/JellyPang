@@ -168,6 +168,7 @@
         canHost: false,
         canHostWasm: typeof Worker === 'function' && typeof WebAssembly === 'object',
         wasmApiVersion: WASM_API_VERSION,
+        supportsServerHost: true,
       };
     }
 

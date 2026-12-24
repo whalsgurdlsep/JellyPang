@@ -562,7 +562,7 @@ private:
             return field != message.end() && *field == value;
         };
         const ClientInfo info{text("platform"), says("canHost", true),
-            says("canHostWasm", true) && says("wasmApiVersion", wasmApiVersion)};
+            says("canHostWasm", true) && says("wasmApiVersion", wasmApiVersion), says("supportsServerHost", true)};
         if (protocol == message.end() || *protocol != 1 || text("mapVersion") != "stage9") {
             refuse("unsupported_client");
         } else if (!rooms.count(roomId)) {

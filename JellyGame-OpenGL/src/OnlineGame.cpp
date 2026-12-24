@@ -284,7 +284,7 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
     } else if (event.kind == Kind::Open) {
         Send({{"type", "join"}, {"room", room}, {"nickname", nickname}, {"clientType", "game"},
             {"hostProtocol", 1}, {"mapVersion", "stage9"}, {"canHost", true},
-            {"platform", platform}, {"sessionToken", sessionToken}});
+            {"supportsServerHost", true}, {"platform", platform}, {"sessionToken", sessionToken}});
     } else if (event.kind == Kind::Message) {
         const std::string type = data.at("type");
         if (type == "error") {

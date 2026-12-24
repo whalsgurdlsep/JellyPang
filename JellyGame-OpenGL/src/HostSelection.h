@@ -17,7 +17,12 @@ enum class HostPolicy {
     // Among people who all play on the web, the browser that has been in the room the longest and can run
     // the C++ core as WebAssembly. With anyone else in the room, or without such a browser, no match starts.
     // It is for people who trust each other too.
-    WebOnly
+    WebOnly,
+    // Chosen again for every match: an app as in AppOnly if there is one in the room, and among people who all
+    // play on the web a browser as in WebOnly. No match starts while someone does not say what they play on.
+    Auto,
+    // The same, but the server judges if nobody else can and every client is known to accept that.
+    AutoFallback
 };
 
 // Limits for a player who judges.
@@ -35,17 +40,23 @@ struct ClientInfo {
     bool canHost = false;
     // A browser that can judge with a WebAssembly module this server knows.
     bool canHostWasm = false;
+    // Plays matches that the server judges.
+    bool supportsServerHost = false;
+    // Could not run the world of an earlier match since it joined, so anyone else goes first.
+    bool failedToJudge = false;
 };
 
+enum class HostKind { Nobody, Server, App, Browser };
+
 struct HostChoice {
-    // Empty if nobody can judge.
+    HostKind kind = HostKind::Nobody;
+    // Empty unless a player judges.
     std::string playerId;
     // For the server log: why each of the others was passed over.
     std::string reason;
 };
 
 // Picks the judge among the fixed players of one match, listed in the order they joined.
-// The policy Internal needs no choice.
 HostChoice SelectHost(HostPolicy policy, const std::vector<MatchPlan::Player>& players,
     const std::map<std::string, ClientInfo>& clients);
 }

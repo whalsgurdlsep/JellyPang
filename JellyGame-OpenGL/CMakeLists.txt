@@ -149,7 +149,8 @@ if(BUILD_TESTING)
             add_executable(RoomServerTest tests/RoomServerTest.cpp)
             target_link_libraries(RoomServerTest PRIVATE JellyGameServerCore JellyGameClient ixwebsocket::ixwebsocket)
             foreach(part match results messages modes rooms rejoin app-rejoin isolation unread
-                    assignment judge app-match app-modes app-guest-rejoin webhost web-judge)
+                    assignment judge app-match app-modes app-guest-rejoin webhost web-judge
+                    autohost fallback reselection)
                 add_test(NAME RoomServer.${part} COMMAND RoomServerTest "${JELLYGAME_STAGE9_CONTENT}" ${part})
                 set_tests_properties(RoomServer.${part} PROPERTIES TIMEOUT 60)
             endforeach()

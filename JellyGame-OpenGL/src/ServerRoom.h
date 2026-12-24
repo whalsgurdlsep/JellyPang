@@ -74,6 +74,8 @@ private:
         // One of these judges the match. The runner is this server's own world.
         std::unique_ptr<MatchRunner> runner;
         std::unique_ptr<ParticipantMatch> relay;
+        // The player who judges has loaded the world.
+        bool judgeReady = false;
         Json assignment;
     };
 

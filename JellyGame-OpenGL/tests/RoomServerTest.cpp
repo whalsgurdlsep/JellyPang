@@ -355,18 +355,23 @@ Json ForMatch(const Json& assignment, const std::string& type)
 }
 
 // Which client says that it could judge. The guide for the server uses the same combinations.
-enum class JoinProfile { App, Web, AppCandidate, WebCandidate, WebWrongApi };
+// App does not say its platform.
+enum class JoinProfile { App, Web, AppCandidate, AndroidCandidate, AppUnable, WebCandidate, WebWrongApi, WebAcceptsServer };
 
 std::string JoinAs(Raw& client, JoinProfile profile, const std::string& name = "RAW", const std::string& session = {},
     const std::string& room = "server-1")
 {
-    const bool app = profile == JoinProfile::App || profile == JoinProfile::AppCandidate;
+    const bool android = profile == JoinProfile::AndroidCandidate || profile == JoinProfile::AppUnable;
+    const bool app = profile == JoinProfile::App || profile == JoinProfile::AppCandidate || android;
     Json join{{"type", "join"}, {"room", room}, {"nickname", name}, {"hostProtocol", 1}, {"mapVersion", "stage9"},
-        {"canHost", app}};
+        {"canHost", app && profile != JoinProfile::AppUnable}};
     if (!app) {
         join["platform"] = "web";
-    } else if (profile == JoinProfile::AppCandidate) {
-        join["platform"] = "windows";
+    } else if (profile != JoinProfile::App) {
+        join["platform"] = android ? "android" : "windows";
+    }
+    if (profile == JoinProfile::WebAcceptsServer) {
+        join["supportsServerHost"] = true;
     }
     if (profile == JoinProfile::WebCandidate || profile == JoinProfile::WebWrongApi) {
         join.update({{"canHostWasm", true}, {"wasmApiVersion", profile == JoinProfile::WebCandidate ? 1 : 2}});
@@ -379,10 +384,11 @@ std::string JoinAs(Raw& client, JoinProfile profile, const std::string& name = "
 }
 
 // Two clients get the same judge, routes and start. A judge gets the inputs of the other one.
+// The kind of the judge is empty if the server judges.
 void CheckAssignment(const ContentSource& content, JoinProfile first, JoinProfile second,
-    HostPolicy policy = HostPolicy::Internal, bool firstJudges = false)
+    HostPolicy policy = HostPolicy::Internal, const std::string& kind = "", bool firstJudges = false)
 {
-    const bool delegated = policy != HostPolicy::Internal;
+    const bool delegated = !kind.empty();
     auto settings = Settings();
     settings.matchSeconds = 1;
     settings.hostPolicy = policy;
@@ -402,8 +408,8 @@ void CheckAssignment(const ContentSource& content, JoinProfile first, JoinProfil
     const auto assignment = a.Next("host_assigned");
     Check(assignment == b.Next("host_assigned") && assignment.at("players").size() == 2 &&
         assignment.at("config").at("mode") == "classic", "Inconsistent assignment");
-    Check(assignment.at("hostId") == (delegated ? secondId : "server") && assignment.value("hostKind", "") ==
-        (!delegated ? "" : policy == HostPolicy::WebOnly ? "web_wasm" : "app"), "Wrong judge " + assignment.dump());
+    Check(assignment.at("hostId") == (delegated ? secondId : "server") && assignment.value("hostKind", "") == kind,
+        "Wrong judge " + assignment.dump());
     const auto sameMatch = [&](const Json& message) {
         return message.at("matchId") == assignment.at("matchId") &&
             message.at("hostGeneration") == assignment.at("hostGeneration");
@@ -440,10 +446,11 @@ void CheckAssignment(const ContentSource& content, JoinProfile first, JoinProfil
 }
 
 // Nobody in the room may judge. No match is assigned, and everyone is told once and can try again.
-void CheckNoJudge(const ContentSource& content, JoinProfile first, JoinProfile second)
+void CheckNoJudge(const ContentSource& content, JoinProfile first, JoinProfile second,
+    HostPolicy policy = HostPolicy::WebOnly)
 {
     auto settings = Settings();
-    settings.hostPolicy = HostPolicy::WebOnly;
+    settings.hostPolicy = policy;
     RoomServer server(content, settings);
     Raw a(server.Port()), b(server.Port());
     JoinAs(a, first);
@@ -555,6 +562,93 @@ struct Web {
     ix::HttpClient http;
     const std::string address;
 };
+
+// The judge is chosen again for every match of a room, and one that fails makes way for the next.
+void Reselection(const ContentSource& content)
+{
+    auto settings = Settings();
+    settings.hostPolicy = HostPolicy::Auto;
+    settings.room.loadingLimit = 1s;
+    settings.matchSeconds = 60;
+    Log log;
+    RoomServer server(content, settings, std::ref(log));
+    const auto port = server.Port();
+    Web web(port);
+    int matches = 0;
+    const auto assign = [&](const std::vector<Raw*>& clients, const std::string& judge, const std::string& kind) {
+        for (auto* client : clients) {
+            client->Send({{"type", "ready_vote"}, {"ready", true}});
+        }
+        for (auto* client : clients) {
+            client->Phase("voting");
+            client->Send({{"type", "vote_mode"}, {"modeId", "classic"}});
+        }
+        const auto assignment = clients.front()->Next("host_assigned");
+        Check(assignment.at("hostId") == judge && assignment.at("hostKind") == kind && assignment.at("hostGeneration") == ++matches &&
+            assignment.at("matchId") == "server-1-" + std::to_string(matches), "Wrong next judge " + assignment.dump());
+        for (std::size_t i = 1; i < clients.size(); ++i) {
+            Check(clients[i]->Next("host_assigned") == assignment, "Inconsistent assignment");
+        }
+        return assignment;
+    };
+    const auto finish = [&](const std::vector<Raw*>& clients, Raw& host, const Json& assignment) {
+        for (auto* client : clients) {
+            client->Send(Ready(assignment));
+        }
+        for (auto* client : clients) {
+            client->Phase("playing");
+        }
+        const Judge judge(host, assignment);
+        const auto last = judge.LastState(1);
+        judge.Send(last);
+        judge.Send(*last.result);
+        for (auto* client : clients) {
+            if (client != &host) {
+                Check(client->Next("match_result").at("matchId") == assignment.at("matchId"), "Result of another match");
+            }
+            client->Phase("waiting");
+        }
+    };
+    const auto aborted = [](const std::vector<Raw*>& clients, const std::string& reason) {
+        for (auto* client : clients) {
+            const auto message = client->Next("match_aborted");
+            Check(message.at("reason") == reason, "Wrong reason " + message.dump());
+            client->Phase("waiting");
+        }
+    };
+
+    // Browser, then an app that came later, then the browser again.
+    Raw guest(port), browser(port);
+    JoinAs(guest, JoinProfile::Web);
+    const auto browserId = JoinAs(browser, JoinProfile::WebCandidate);
+    const std::vector<Raw*> browsers{&guest, &browser};
+    finish(browsers, browser, assign(browsers, browserId, "web_wasm"));
+    {
+        Raw app(port);
+        const auto appId = JoinAs(app, JoinProfile::AppCandidate);
+        const std::vector<Raw*> all{&guest, &browser, &app};
+        finish(all, app, assign(all, appId, "app"));
+    }
+    Wait([&] { return web.Players("server-1") == 2; }, "app gone");
+    finish(browsers, browser, assign(browsers, browserId, "web_wasm"));
+
+    // Two apps join. The first one says that it failed, the second one never loads, then the first gets another try.
+    Raw first(port), second(port);
+    const auto firstId = JoinAs(first, JoinProfile::AppCandidate), secondId = JoinAs(second, JoinProfile::AndroidCandidate);
+    const std::vector<Raw*> all{&guest, &browser, &first, &second};
+    first.Send(ForMatch(assign(all, firstId, "app"), "world_failed"));
+    aborted(all, "world_failed");
+    // A guest that fails says nothing about the judge.
+    guest.Send(ForMatch(assign(all, secondId, "app"), "world_failed"));
+    aborted(all, "world_failed");
+    const auto slow = assign(all, secondId, "app");
+    for (auto* client : {&guest, &browser, &first}) {
+        client->Send(Ready(slow));
+    }
+    aborted(all, "loading_timeout");
+    finish(all, first, assign(all, firstId, "app"));
+    Check(log.Has("judged by the app of " + secondId + "; "), "Passed over players not reported");
+}
 
 // Four rooms play the four modes at the same time, with two apps in each.
 void FourModes(const ContentSource& content, const Json& play, HostPolicy policy = HostPolicy::Internal)
@@ -1671,9 +1765,9 @@ int main(int argc, char** argv)
         } else if (part == "assignment") {
             // Each combination has a server of its own, so they can run at the same time.
             std::vector<std::future<void>> checks;
-            const auto check = [&](JoinProfile first, JoinProfile second, HostPolicy policy) {
+            const auto check = [&](JoinProfile first, JoinProfile second, HostPolicy policy, const std::string& kind = "") {
                 checks.push_back(std::async(std::launch::async,
-                    [&content, first, second, policy] { CheckAssignment(content, first, second, policy); }));
+                    [&content, first, second, policy, kind] { CheckAssignment(content, first, second, policy, kind); }));
             };
             for (const auto first : {JoinProfile::App, JoinProfile::Web}) {
                 for (const auto second : {JoinProfile::App, JoinProfile::Web, JoinProfile::AppCandidate,
@@ -1681,18 +1775,38 @@ int main(int argc, char** argv)
                     check(first, second, HostPolicy::Internal);
                 }
             }
-            check(JoinProfile::Web, JoinProfile::AppCandidate, HostPolicy::AppOnly);
+            check(JoinProfile::Web, JoinProfile::AppCandidate, HostPolicy::AppOnly, "app");
             for (auto& result : checks) {
                 result.get();
             }
         } else if (part == "webhost") {
-            CheckAssignment(content, JoinProfile::Web, JoinProfile::WebCandidate, HostPolicy::WebOnly);
-            CheckAssignment(content, JoinProfile::WebCandidate, JoinProfile::WebCandidate, HostPolicy::WebOnly, true);
+            CheckAssignment(content, JoinProfile::Web, JoinProfile::WebCandidate, HostPolicy::WebOnly, "web_wasm");
+            CheckAssignment(content, JoinProfile::WebCandidate, JoinProfile::WebCandidate, HostPolicy::WebOnly, "web_wasm", true);
             CheckNoJudge(content, JoinProfile::Web, JoinProfile::Web);
             CheckNoJudge(content, JoinProfile::Web, JoinProfile::WebWrongApi);
             // An app or a client that does not say what it is keeps browsers from judging.
             CheckNoJudge(content, JoinProfile::WebCandidate, JoinProfile::AppCandidate);
             CheckNoJudge(content, JoinProfile::App, JoinProfile::WebCandidate);
+        } else if (part == "autohost") {
+            using P = JoinProfile;
+            const auto policy = HostPolicy::Auto;
+            CheckAssignment(content, P::Web, P::WebCandidate, policy, "web_wasm");
+            CheckAssignment(content, P::WebCandidate, P::WebCandidate, policy, "web_wasm", true);
+            CheckNoJudge(content, P::Web, P::WebWrongApi, policy);
+            CheckNoJudge(content, P::Web, P::Web, policy);
+            CheckAssignment(content, P::WebCandidate, P::AppCandidate, policy, "app");
+            CheckAssignment(content, P::AndroidCandidate, P::WebCandidate, policy, "app", true);
+            CheckAssignment(content, P::AndroidCandidate, P::AppCandidate, policy, "app", true);
+            CheckAssignment(content, P::AppUnable, P::AppCandidate, policy, "app");
+            CheckNoJudge(content, P::AppUnable, P::WebCandidate, policy);
+            CheckNoJudge(content, P::App, P::WebCandidate, policy);
+        } else if (part == "fallback") {
+            const auto policy = HostPolicy::AutoFallback;
+            CheckNoJudge(content, JoinProfile::WebAcceptsServer, JoinProfile::Web, policy);
+            CheckAssignment(content, JoinProfile::WebAcceptsServer, JoinProfile::WebAcceptsServer, policy);
+            CheckAssignment(content, JoinProfile::WebAcceptsServer, JoinProfile::WebCandidate, policy, "web_wasm");
+        } else if (part == "reselection") {
+            Reselection(content);
         } else if (part == "judge") {
             JudgeProtocol(content);
         } else if (part == "web-judge") {
