@@ -8,6 +8,7 @@ import {
   mat4Translate,
   quatFromAxisAngle,
   type Mat4,
+  type Vec2,
   type Vec3,
   type Vec4,
 } from '../engine/Math3D.ts';
@@ -470,18 +471,23 @@ export function renderPlayWorld(
   items.push({ source: ctx.playerSource, mesh: activePlayerMesh, model: pModel, isPlayer: true });
 
   const dropShadows: Vec4[] = [];
+  const dropShadowDirs: Vec2[] = [];
   const isLocalEaten =
     ctx.mp.connected &&
     ctx.mp.selectedModeId === 'eat_battle' &&
     ctx.mp.myEatenUntilMs > ctx.mp.serverNowMs;
   if (!isLocalEaten && status.outcome !== Outcome.Failure) {
     const footY = playerPos.y - 0.83 * status.modelScale;
+    const rLen = Math.hypot(pTransform[0], pTransform[2]);
     dropShadows.push({
       x: playerPos.x,
       y: footY,
       z: playerPos.z,
       w: Math.max(0.85, status.modelScale * 0.56),
     });
+    dropShadowDirs.push(
+      rLen > 1e-4 ? { x: pTransform[0] / rLen, y: pTransform[2] / rLen } : { x: 1, y: 0 }
+    );
   }
 
   if (ctx.mp.connected && ctx.mp.avatars.length > 0) {
@@ -521,6 +527,7 @@ export function renderPlayWorld(
           z: av.cz,
           w: Math.max(0.85, s * 0.56),
         });
+        dropShadowDirs.push({ x: Math.cos(av.cyaw), y: -Math.sin(av.cyaw) });
       }
     }
   }
@@ -545,6 +552,7 @@ export function renderPlayWorld(
       previewLens,
       hideMinimap: !ctx.ui.showsMinimap(),
       dropShadows,
+      dropShadowDirs,
     },
     width,
     height,

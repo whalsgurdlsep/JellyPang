@@ -544,6 +544,7 @@ async function bootstrap(): Promise<void> {
     renderHeight: 0,
     valid: false,
   };
+  scene.player.castShadows = false;
   const sceneContext: SceneContext = {
     game,
     renderer,

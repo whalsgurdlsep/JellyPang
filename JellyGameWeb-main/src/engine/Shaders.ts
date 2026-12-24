@@ -109,6 +109,7 @@ uniform mat4 lightViewProjection[4];
 uniform vec4 shadowEnds, shadowSlopeBias;
 uniform int dropShadowCount;
 uniform vec4 dropShadows[16];
+uniform vec2 dropShadowDirs[16];
 uniform vec3 cameraPosition, cameraForward, lightDirection, lightColor, ambientSky, ambientGround, skyMultiplier;
 uniform bool orthographicCamera, hasAmbientProbe;
 uniform vec4 ambientProbe[7];
@@ -173,7 +174,7 @@ float shadow()
 float playerDropShadow(vec3 n)
 {
     if (dropShadowCount <= 0 || surfaceKind == 1 || surfaceKind == 2 || surfaceKind == 5) return 0.0;
-    float slopeMask = smoothstep(0.22, 0.62, n.y);
+    float slopeMask = smoothstep(0.22, 0.58, n.y);
     if (slopeMask <= 0.001) return 0.0;
 
     float darken = 0.0;
@@ -181,21 +182,24 @@ float playerDropShadow(vec3 n)
         if (i >= dropShadowCount) break;
         vec4 c = dropShadows[i];
         float dy = c.y - worldPosition.y;
-        float maxDrop = max(14.0, c.w * 8.0);
-        if (dy < -0.35 || dy > maxDrop) continue;
+        float maxDrop = max(18.0, c.w * 10.0);
+        if (dy < -0.45 || dy > maxDrop) continue;
 
         float h = max(0.0, dy);
-        float jumpT = clamp(h / max(3.6, c.w * 2.2), 0.0, 1.0);
-        float r = c.w * mix(1.0, 0.38, jumpT);
+        float jumpT = clamp(h / max(4.5, c.w * 2.8), 0.0, 1.0);
+        float r = c.w * mix(1.0, 0.58, jumpT);
         vec2 d = worldPosition.xz - c.xz;
-        float distSq = dot(d, d);
-        if (distSq >= r * r) continue;
+        vec2 right = dropShadowDirs[i];
+        vec2 fwd = vec2(-right.y, right.x);
+        vec2 ed = vec2(dot(d, right) / (r * 1.18), dot(d, fwd) / (r * 0.80));
+        float distSq = dot(ed, ed);
+        if (distSq >= 1.0) continue;
 
         float dist = sqrt(distSq);
-        float radial = 1.0 - smoothstep(r * 0.22, r, dist);
-        float heightFade = mix(1.0, 0.44, jumpT) * (1.0 - smoothstep(maxDrop * 0.65, maxDrop, h));
-        float underFade = smoothstep(-0.35, 0.05, dy);
-        float alpha = radial * heightFade * underFade * slopeMask * 0.58;
+        float radial = 1.0 - smoothstep(0.58, 1.0, dist);
+        float heightFade = mix(1.0, 0.62, jumpT) * (1.0 - smoothstep(maxDrop * 0.72, maxDrop, h));
+        float underFade = smoothstep(-0.45, 0.04, dy);
+        float alpha = radial * heightFade * underFade * slopeMask * 0.64;
         darken = max(darken, alpha);
     }
     return darken;
@@ -527,6 +531,7 @@ uniform float shadowStrength, shadowDistance;
 uniform highp mat4 lightViewProjection[4];
 uniform highp vec4 shadowSlopeBias;
 uniform highp vec4 dropShadows[16];
+uniform highp vec2 dropShadowDirs[16];
 uniform highp vec3 cameraPosition, lightDirection;
 uniform vec3 cameraForward, lightColor, ambientSky, ambientGround;
 
@@ -558,23 +563,25 @@ float playerDropShadowLow(mediump vec3 n)
 {
     if (dropShadowCount <= 0 || surfaceKind == 1 || surfaceKind == 2 || surfaceKind == 5 || n.y < 0.25) return 0.0;
     float darken = 0.0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (i >= dropShadowCount) break;
         highp vec4 c = dropShadows[i];
         highp float dy = c.y - worldPosition.y;
-        highp float maxDrop = max(14.0, c.w * 8.0);
-        if (dy < -0.35 || dy > maxDrop) continue;
+        highp float maxDrop = max(18.0, c.w * 10.0);
+        if (dy < -0.45 || dy > maxDrop) continue;
         highp float h = max(0.0, dy);
-        highp float jumpT = clamp(h / max(3.6, c.w * 2.2), 0.0, 1.0);
-        highp float r = c.w * mix(1.0, 0.38, jumpT);
+        highp float jumpT = clamp(h / max(4.5, c.w * 2.8), 0.0, 1.0);
+        highp float r = c.w * mix(1.0, 0.58, jumpT);
         highp vec2 d = worldPosition.xz - c.xz;
-        highp float distSq = dot(d, d);
-        highp float rSq = r * r;
-        if (distSq >= rSq) continue;
-        float t = clamp(1.0 - distSq / max(rSq, 1e-4), 0.0, 1.0);
-        float radial = t * t;
-        float heightFade = mix(1.0, 0.44, jumpT) * clamp(1.0 - h / maxDrop, 0.0, 1.0);
-        darken = max(darken, radial * heightFade * 0.48);
+        highp vec2 right = dropShadowDirs[i];
+        highp vec2 fwd = vec2(-right.y, right.x);
+        highp vec2 ed = vec2(dot(d, right) / (r * 1.18), dot(d, fwd) / (r * 0.80));
+        highp float distSq = dot(ed, ed);
+        if (distSq >= 1.0) continue;
+        float dist = sqrt(distSq);
+        float radial = 1.0 - smoothstep(0.58, 1.0, dist);
+        float heightFade = mix(1.0, 0.62, jumpT) * clamp(1.0 - h / maxDrop, 0.0, 1.0);
+        darken = max(darken, radial * heightFade * 0.60);
     }
     return darken;
 }
