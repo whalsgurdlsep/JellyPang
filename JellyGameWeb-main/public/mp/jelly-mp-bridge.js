@@ -1655,6 +1655,21 @@
     { id: 'server-3', label: '3서버 · 별빛 무대', gamePlayers: 0, chatUsers: 0, phase: 'waiting', joinable: true, isDefault: true },
   ];
 
+  // Why the C++ game server refused a connection. It closes the connection after sending one of these.
+  const REFUSAL_TEXTS = {
+    unsupported_client: '이 화면의 버전이 서버와 맞지 않습니다. 페이지를 새로고침해 주세요.',
+    invalid_nickname: '사용할 수 없는 닉네임입니다. 1~14자로 입력해 주세요.',
+    room_not_found: '방이 사라졌습니다. 다른 방을 선택해 주세요.',
+    room_full: '방이 가득 찼습니다. 다른 방을 선택해 주세요.',
+    match_in_progress: '이미 게임이 시작된 방입니다. 다른 방을 선택해 주세요.',
+    replaced: '다른 창에서 이 플레이어로 접속하여 연결을 종료했습니다.',
+  };
+
+  // Names of players and rooms come from other people.
+  function escapeHtml(text) {
+    return String(text ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  }
+
   function bootBridge() {
     const gameCanvas = document.getElementById('gl-canvas');
     if (!gameCanvas) return;
@@ -1838,18 +1853,26 @@
       });
     });
 
+    // Other tabs read this to see that the session is in use.
+    function isSessionAlive(token) {
+      return Date.now() - Number(localStorage.getItem(`jelly_mp_tab_alive_${token}`) || '0') <= 2200;
+    }
+
     function getOrCreateSessionToken() {
       try {
         let t = sessionStorage.getItem('jelly_mp_session_token');
-        if (t && t.length >= 8) return t;
+        if (t && t.length >= 8) {
+          if (!isSessionAlive(t)) return t;
+          // A duplicated tab starts with a copy of the other tab's storage. It is a different player.
+          sessionStorage.removeItem('jelly_mp_rejoin_room');
+        }
         // If a previous tab in a match was closed (>2.2s ago), inherit its token so closing & reopening the tab can rejoin!
         const lastRaw = localStorage.getItem('jelly_mp_last_match_session');
         if (lastRaw) {
           try {
             const last = JSON.parse(lastRaw);
             if (last && last.token && last.room && (Date.now() - (last.atMs || 0)) < 300000) {
-              const aliveAt = Number(localStorage.getItem(`jelly_mp_tab_alive_${last.token}`) || '0');
-              if (Date.now() - aliveAt > 2200) {
+              if (!isSessionAlive(last.token)) {
                 t = last.token;
                 sessionStorage.setItem('jelly_mp_session_token', t);
                 sessionStorage.setItem('jelly_mp_rejoin_room', last.room);
@@ -1894,21 +1917,32 @@
       } catch (_) { /* ignore */ }
     }
 
+    const sessionToken = getOrCreateSessionToken();
+    const storedRejoinRoom = getStoredRejoinRoom();
+
     const state = {
       ws: null,
       connected: false,
+      // The connection to a room of the C++ server was lost. Cleared once its match or lobby is back.
+      reconnecting: false,
+      // The world at this moment in a match that the C++ server judges, or null.
+      serverFrame: null,
+      standings: [],
+      refusalText: '',
+      awaitingReplySinceMs: 0,
+      lastAliveMarkMs: 0,
       inStageFlow: false,
       joinBlockedByLock: false,
       myId: null,
-      sessionToken: getOrCreateSessionToken(),
-      rejoinableRoom: getStoredRejoinRoom(),
+      sessionToken,
+      rejoinableRoom: storedRejoinRoom,
       awaitingRejoinWelcome: false,
       pendingRejoinRestore: null,
       hostId: null,
       isHost: false,
       roomPeers: [],
       nickname: savedNick || '',
-      selectedServer: savedServer || 'server-1',
+      selectedServer: storedRejoinRoom || savedServer || 'server-1',
       activeServer: null,
       activeServerLabel: '',
       servers: [...FALLBACK_SERVERS],
@@ -2061,7 +2095,16 @@
       if (!dbg || typeof dbg.setBackgroundTickHook !== 'function') return;
       bgTickHookRegistered = true;
       dbg.setBackgroundTickHook((dt) => {
+        markSessionAlive();
         if (!state.connected) return;
+        if (serverClient.active) {
+          keepServerConnection();
+          if (!state.connected) return;
+          applyServerFrame(performance.now());
+          checkAndReportClientLoaded();
+          syncMultiplayerToEngine();
+          return;
+        }
         const lerp = 1 - Math.exp(-18 * dt);
         for (const av of state.avatars.values()) {
           av.cx += (av.tx - av.cx) * lerp;
@@ -2080,6 +2123,10 @@
       try {
         window.__jellyDebug.syncMultiplayer({
           connected: state.connected,
+          reconnecting: state.reconnecting,
+          serverJudged: serverClient.active,
+          serverFrame: state.serverFrame,
+          onServerInput: sendServerInput,
           isHost: state.isHost,
           myId: state.myId,
           phase: state.phase,
@@ -2378,7 +2425,7 @@
         // [CHAT DISABLED] elChatPanel.classList.remove('hidden');
         // [CHAT DISABLED] elChatTitle.textContent = `💬 ${label} 채팅`;
         elStartHint.className = 'mp-start-hint online';
-        elStartHint.innerHTML = `✅ <b>${label}</b> 접속 중 (${phaseKorean(state.phase, state.selectedMode?.shortName)}). 대기 중인 다른 방을 누르면 이동합니다.`;
+        elStartHint.innerHTML = `✅ <b>${escapeHtml(label)}</b> 접속 중 (${phaseKorean(state.phase, state.selectedMode?.shortName)}). 대기 중인 다른 방을 누르면 이동합니다.`;
         elStageModeLabel.textContent = `접속 중 (#${state.activeServer})`;
       } else if (state.inStageFlow && !state.joinBlockedByLock) {
         elDot.className = 'mp-dot connecting';
@@ -2396,8 +2443,8 @@
         // [CHAT DISABLED] elChatPanel.classList.add('hidden');
         elStartHint.className = 'mp-start-hint';
         elStartHint.innerHTML = state.joinBlockedByLock
-          ? `🔒 선택한 방은 이미 시작되었습니다. <b>대기 중인 방</b>을 선택하거나 <b>+ 방 만들기</b>를 눌러주세요!`
-          : `▶ <b>${selectedLabel}</b> 선택됨 — 게임의 <b>START</b>를 누르면 대기실에 입장합니다.`;
+          ? `🔒 ${state.refusalText || '선택한 방은 이미 시작되었습니다.'} <b>대기 중인 방</b>을 선택하거나 <b>+ 방 만들기</b>를 눌러주세요!`
+          : `▶ <b>${escapeHtml(selectedLabel)}</b> 선택됨 — 게임의 <b>START</b>를 누르면 대기실에 입장합니다.`;
         elStageModeLabel.textContent = '대기 중 (START 시 입장)';
       }
 
@@ -2457,7 +2504,9 @@
         bornMs: performance.now(),
         durationMs: EMOTE_DURATION_MS,
       });
-      if (state.connected) {
+      if (serverClient.active) {
+        sendJson({ type: 'emote', emoteId });
+      } else if (state.connected) {
         sendJson({
           type: 'relay',
           target: 'others',
@@ -2717,7 +2766,8 @@
         const meta = document.createElement('span');
         meta.className = 'mp-player-meta';
         let distText = '';
-        if (!isMe && !isSurvival && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
+        const inWorld = !serverClient.active || state.phase === 'playing';
+        if (!isMe && !isSurvival && inWorld && window.__jellyDebug && typeof window.__jellyDebug.getPlayerPos === 'function') {
           try {
             const myPos = window.__jellyDebug.getPlayerPos();
             distText = ` · ${Math.round(Math.hypot(p.x - myPos.x, p.z - myPos.z))}m`;
@@ -2786,8 +2836,8 @@
         div.style.borderColor = tile.accentColor || 'rgba(255,255,255,0.2)';
         div.innerHTML = `
           <div class="mp-roulette-tile-icon">${tile.icon || '🎮'}</div>
-          <div class="mp-roulette-tile-mode">${tile.modeName || tile.modeId}</div>
-          <div class="mp-roulette-tile-voter">🗳️ ${tile.playerName}</div>
+          <div class="mp-roulette-tile-mode">${escapeHtml(tile.modeName || tile.modeId)}</div>
+          <div class="mp-roulette-tile-voter">🗳️ ${escapeHtml(tile.playerName)}</div>
         `;
         track.appendChild(div);
       }
@@ -2803,8 +2853,24 @@
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
 
+      if (state.reconnecting && screen >= 7) {
+        if (state.renderedOverlayPhase !== 'reconnecting') {
+          state.renderedOverlayPhase = 'reconnecting';
+          elMatchOverlay.className = 'mp-match-overlay';
+          elMatchOverlay.innerHTML = `
+            <div class="mp-stage-card">
+              <span class="mp-stage-badge">🔌 연결이 끊겼습니다</span>
+              <h2 class="mp-stage-title">다시 접속하는 중...</h2>
+              <p class="mp-stage-sub">경기 중이었다면 60초 안에 연결될 때 같은 자리에서 이어집니다.</p>
+            </div>
+          `;
+        }
+        return;
+      }
+
       // Only show match lifecycle overlays once player has pressed START and reached game screen (or GameLoading)
-      if (!state.connected || screen < 7) {
+      // A room is known once the server has answered.
+      if (!state.connected || !state.activeServer || screen < 7) {
         elMatchOverlay.classList.add('hidden');
         state.renderedOverlayPhase = '';
         return;
@@ -2821,7 +2887,7 @@
             elMatchOverlay.className = 'mp-match-overlay';
             elMatchOverlay.innerHTML = `
               <div class="mp-respawn-card">
-                <div class="mp-respawn-title">😵 ${state.myEatenBy || '상대방'} 님에게 잡아먹혔습니다!</div>
+                <div class="mp-respawn-title">😵 ${escapeHtml(state.myEatenBy || '상대방')} 님에게 잡아먹혔습니다!</div>
                 <div class="mp-respawn-sub" id="mp-respawn-timer">${sec}초 후 Lv.1로 부활합니다 (부활 보호막 3.5초)</div>
               </div>
             `;
@@ -2852,7 +2918,7 @@
           elMatchOverlay.className = 'mp-match-overlay';
           elMatchOverlay.innerHTML = `
             <div class="mp-stage-card">
-              <span class="mp-stage-badge">🎪 ${state.activeServerLabel || state.activeServer} 대기실</span>
+              <span class="mp-stage-badge" id="mp-wait-badge"></span>
               <h2 class="mp-stage-title" id="mp-wait-title">다른 플레이어를 기다리는 중...</h2>
               <p class="mp-stage-sub" id="mp-wait-sub"></p>
               <div class="mp-timer-bar-wrap" id="mp-wait-bar-wrap" style="display:none"><div class="mp-timer-bar-fill" id="mp-wait-bar" style="width:0%"></div></div>
@@ -2870,6 +2936,8 @@
           }
         }
 
+        // The card stays when the player moves on to another room.
+        document.getElementById('mp-wait-badge').textContent = `🎪 ${state.activeServerLabel || state.activeServer} 대기실`;
         const titleEl = document.getElementById('mp-wait-title');
         const subEl = document.getElementById('mp-wait-sub');
         const barWrap = document.getElementById('mp-wait-bar-wrap');
@@ -2889,7 +2957,8 @@
             rBtn.textContent = `⏳ 최소 ${minPlayers}명부터 투표 시작 가능`;
           }
         } else if (hasCountdown) {
-          const allReadyNow = readyCount >= playerCount;
+          // The C++ server keeps the five seconds even when everyone is ready.
+          const allReadyNow = !serverClient.active && readyCount >= playerCount;
           if (titleEl) {
             titleEl.textContent = allReadyNow
               ? '⚡ 전원 준비 완료! 곧 모드 투표가 시작됩니다!'
@@ -2898,7 +2967,9 @@
           if (subEl) {
             subEl.textContent = allReadyNow
               ? '모든 플레이어가 준비를 마쳤습니다!'
-              : '과반수가 투표 시작에 동의했습니다. 전원이 동의하면 즉시 시작됩니다!';
+              : serverClient.active
+                ? '과반수가 투표 시작에 동의했습니다.'
+                : '과반수가 투표 시작에 동의했습니다. 전원이 동의하면 즉시 시작됩니다!';
           }
           if (barWrap) barWrap.style.display = '';
           if (barEl) barEl.style.width = `${pct}%`;
@@ -2910,7 +2981,11 @@
           }
         } else {
           if (titleEl) titleEl.textContent = `✋ 투표 시작 준비 (${playerCount}명 대기 중)`;
-          if (subEl) subEl.textContent = `현재 ${playerCount}명 중 과반수(${required}명) 동의 시 5초 후, 전원 동의 시 즉시 투표가 시작됩니다.`;
+          if (subEl) {
+            subEl.textContent = serverClient.active
+              ? `현재 ${playerCount}명 중 과반수(${required}명)가 동의하면 5초 후 투표가 시작됩니다.`
+              : `현재 ${playerCount}명 중 과반수(${required}명) 동의 시 5초 후, 전원 동의 시 즉시 투표가 시작됩니다.`;
+          }
           if (barWrap) barWrap.style.display = 'none';
           if (statusEl) statusEl.textContent = `시작 동의 현황: ${readyCount} / ${playerCount}명 (과반수 ${required}명 필요)`;
           if (rBtn) {
@@ -2926,7 +3001,7 @@
             .map((p) => {
               const isR = readySet.has(p.id) || p.isReady;
               const crown = p.id === state.hostId ? '👑 ' : '';
-              return `<span class="mp-waiting-chip${isR ? ' ready' : ''}">${isR ? '✅' : '⏳'} ${crown}${p.name}${p.id === state.myId ? ' (나)' : ''}</span>`;
+              return `<span class="mp-waiting-chip${isR ? ' ready' : ''}">${isR ? '✅' : '⏳'} ${crown}${escapeHtml(p.name)}${p.id === state.myId ? ' (나)' : ''}</span>`;
             })
             .join('');
         }
@@ -3028,7 +3103,11 @@
         for (const p of activePlayers) {
           if (loadedSet.has(p.id) || p.isLoaded) loadedCnt++;
         }
-        const pct = Math.max(8, Math.min(100, Math.round((loadedCnt / totalCnt) * 100)));
+        // The C++ server does not tell who has finished loading, so its rooms only show our own progress.
+        const loadedMyself = serverClient.active && !serverClient.needsLoadedReport();
+        const pct = serverClient.active
+          ? (loadedMyself ? 100 : 40)
+          : Math.max(8, Math.min(100, Math.round((loadedCnt / totalCnt) * 100)));
         const remSec = state.phaseEndsAtMs ? Math.max(1, Math.ceil((state.phaseEndsAtMs - now) / 1000)) : 8;
         const mode = state.selectedMode || findMode(state.selectedModeId);
 
@@ -3056,13 +3135,20 @@
         if (badgeEl) badgeEl.textContent = mode ? `${mode.icon} ${mode.name} · 월드 준비` : '⏳ 월드 동기화 중';
         if (subEl) subEl.textContent = `전원 로딩이 완료되면 동시에 카운트다운이 시작됩니다. (최대 ${remSec}초 대기)`;
         if (barEl) barEl.style.width = `${pct}%`;
-        if (statusEl) statusEl.textContent = `월드 준비 완료: ${loadedCnt} / ${totalCnt}명`;
+        if (statusEl) {
+          statusEl.textContent = !serverClient.active
+            ? `월드 준비 완료: ${loadedCnt} / ${totalCnt}명`
+            : loadedMyself ? '✅ 내 준비 완료 · 다른 플레이어를 기다리는 중' : '⏳ 내 월드를 준비하는 중';
+        }
         if (lpEl) {
           lpEl.innerHTML = activePlayers
             .map((p) => {
+              if (serverClient.active) {
+                return `<span class="mp-waiting-chip">${escapeHtml(p.name)}${p.id === state.myId ? ' (나)' : ''}</span>`;
+              }
               const isL = loadedSet.has(p.id) || p.isLoaded;
               const crown = p.id === state.hostId ? '👑 ' : '';
-              return `<span class="mp-waiting-chip${isL ? ' ready' : ''}">${isL ? '✅ 준비됨' : '⏳ 로딩 중'} · ${crown}${p.name}${p.id === state.myId ? ' (나)' : ''}</span>`;
+              return `<span class="mp-waiting-chip${isL ? ' ready' : ''}">${isL ? '✅ 준비됨' : '⏳ 로딩 중'} · ${crown}${escapeHtml(p.name)}${p.id === state.myId ? ' (나)' : ''}</span>`;
             })
             .join('');
         }
@@ -3095,9 +3181,13 @@
         if (state.renderedOverlayPhase !== 'ended') {
           state.renderedOverlayPhase = 'ended';
           const top = state.players[0];
-          const winName = state.winnerName || (top ? top.name : null);
+          // The C++ server names the winner itself. A survival match can end without one.
+          const winName = state.winnerName || (!serverClient.active && top ? top.name : null);
           let detail = '';
-          if (state.selectedModeId === 'color_paint' && top) {
+          if (serverClient.active) {
+            const mine = state.standings.find((s) => s.mine);
+            if (mine) detail = `내 순위 ${mine.rank}등 · ${mine.score}점 · ${mine.metric}`;
+          } else if (state.selectedModeId === 'color_paint' && top) {
             detail = `🎨 ${top.paintCount || 0}마리 색칠 달성!`;
           } else if (state.selectedModeId === 'survival' && winName) {
             detail = '🍪 최후의 1인 생존 우승!';
@@ -3108,8 +3198,9 @@
           elMatchOverlay.innerHTML = `
             <div class="mp-stage-card">
               <span class="mp-stage-badge">🏁 라운드 종료</span>
-              <h2 class="mp-stage-title">${winName ? `🏆 우승: ${winName}` : '라운드 종료!'}</h2>
+              <h2 class="mp-stage-title">${winName ? `🏆 우승: ${escapeHtml(winName)}` : (state.standings.length > 0 ? '우승자 없이 끝났습니다' : '라운드 종료!')}</h2>
               ${detail ? `<p class="mp-stage-sub" style="margin-bottom:4px;color:#fde68a;font-weight:700">${detail}</p>` : ''}
+              ${standingsHtml()}
               <p class="mp-stage-sub" id="mp-end-sub">${remSec}초 후 다음 라운드 대기실로 이동합니다...</p>
             </div>
           `;
@@ -3118,6 +3209,18 @@
           if (subEl) subEl.textContent = `${remSec}초 후 다음 라운드 대기실로 이동합니다...`;
         }
       }
+    }
+
+    function standingsHtml() {
+      if (state.standings.length === 0) return '';
+      const rows = state.standings.map((s) => `
+        <li class="mp-standing${s.mine ? ' me' : ''}">
+          <span class="mp-standing-rank">${s.rank}등</span>
+          <span class="mp-standing-name">${escapeHtml(s.name)}${s.mine ? ' (나)' : ''}</span>
+          <span>${s.metric}</span>
+          <span class="mp-standing-score">${s.score}점</span>
+        </li>`);
+      return `<ol class="mp-standings">${rows.join('')}</ol>`;
     }
 
     function updateVoteCardsDom() {
@@ -3142,7 +3245,9 @@
       if (!Array.isArray(rawList)) return [];
       return rawList.map((s) => ({
         ...s,
-        phase: (s.meta && s.meta.phase) ? s.meta.phase : (s.locked ? 'playing' : 'waiting'),
+        // The C++ server sends the phase itself, the relay server what the room's host reported.
+        phase: typeof s.phase === 'string' ? s.phase
+          : (s.meta && s.meta.phase) ? s.meta.phase : (s.locked ? 'playing' : 'waiting'),
         selectedModeName: (s.meta && s.meta.selectedModeName) ? s.meta.selectedModeName : null,
         joinable: typeof s.joinable === 'boolean' ? s.joinable : !s.locked,
       }));
@@ -3167,25 +3272,50 @@
         if (typeof data.serverTimeMs === 'number') syncClockFromServer(data.serverTimeMs, 10);
         if (Array.isArray(data.rooms) && data.rooms.length > 0) {
           state.servers = normalizeServerList(data.rooms);
+          // Rooms of the C++ server disappear when they are empty, so the remembered one may be gone.
+          const listsAllRooms = data.rooms.every((room) => typeof room.phase === 'string');
+          if (listsAllRooms && !state.connected && !state.inStageFlow) selectExistingRoom();
           renderServerList();
           if (!state.connected) updateUiChrome();
         }
       } catch (_) { /* ignore */ }
     }
 
+    function selectExistingRoom() {
+      const exists = (id) => state.servers.some((s) => s.id.toLowerCase() === id.toLowerCase());
+      if (state.rejoinableRoom && !exists(state.rejoinableRoom)) {
+        state.rejoinableRoom = null;
+        setStoredRejoinRoom(null);
+      }
+      if (exists(state.selectedServer)) return;
+      const open = state.servers.find((s) => s.joinable) || state.servers[0];
+      state.selectedServer = open.id;
+    }
+
     async function createRoomViaApi(customName) {
       try {
+        const knownIds = new Set(state.servers.map((s) => s.id));
         const res = await fetch('/api/rooms', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roomId: customName || undefined }),
+          // The relay server makes an ID from roomId, the C++ server shows name as it is.
+          body: JSON.stringify({ roomId: customName || undefined, name: customName || undefined }),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (res.status === 400) showToast('⚠️ 사용할 수 없는 방 이름입니다.');
+          else if (res.status === 503) showToast('⚠️ 방이 너무 많아 더 만들 수 없습니다. 기존 방을 이용해 주세요.');
+          return;
+        }
         const data = await res.json();
         if (data.room && data.room.id) {
+          const { id, label, joinable } = data.room;
           await refreshRoomsFromApi();
-          selectOrSwitchServer(data.room.id);
-          showToast(`✨ 새 방 #${data.room.id} 생성 완료!`);
+          if (joinable === false) {
+            showToast(`🔒 "${label}" 방은 이미 있고 지금은 입장할 수 없습니다.`);
+            return;
+          }
+          selectOrSwitchServer(id);
+          showToast(knownIds.has(id) ? `🎪 이미 있는 "${label || id}" 방을 선택했습니다.` : `✨ 새 방 "${label || id}" 생성 완료!`);
         }
       } catch (_) { /* ignore */ }
     }
@@ -3247,8 +3377,108 @@
         })
       : null;
 
+    // Rooms of the C++ server. It judges the match, so nothing below decides anything about the game.
+    const serverClient = new window.JellyServerClient({
+      send: sendJson,
+      serverNow,
+      findMode,
+      onMessage: (payload) => handleGameMessage(payload),
+      onSound: (kind) => {
+        const dbg = window.__jellyDebug;
+        if (dbg && typeof dbg.playServerEvent === 'function') dbg.playServerEvent(kind);
+      },
+    });
+
+    function sendServerInput(moveX, moveY, jump) {
+      serverClient.sampleInput(moveX, moveY, jump, performance.now());
+    }
+
+    // Shows the received world at this moment. Its positions are already smooth.
+    function applyServerFrame(nowMs) {
+      const frame = state.phase === 'playing' ? serverClient.frame(nowMs) : null;
+      state.serverFrame = frame;
+      if (!frame) return;
+      state.reconnecting = false;
+      const rows = serverClient.rows(frame);
+      syncSnapshot(rows);
+      for (const av of state.avatars.values()) {
+        av.cx = av.tx; av.cy = av.ty; av.cz = av.tz;
+        av.cyaw = av.tyaw;
+        av.cscale = av.tscale;
+        av.cr = av.tr; av.cg = av.tg; av.cb = av.tb;
+      }
+      if (frame.mode === 'survival') {
+        const me = rows.find((p) => p.id === state.myId);
+        const sl = state.survivalLocal;
+        sl.x = me.x; sl.y = me.y; sl.z = me.z;
+        sl.yaw = me.yaw;
+        sl.r = me.r; sl.g = me.g; sl.b = me.b;
+        sl.anim = me.anim;
+        sl.alive = me.alive;
+        state.survival = serverClient.survival(frame);
+      } else if (frame.mode === 'color_paint') {
+        state.colorPaint = serverClient.colorPaint(frame);
+      } else if (frame.mode === 'eat_battle') {
+        state.currentSpeedPct = Math.round((frame.me.moveSpeed / state.baseMoveSpeed) * 100);
+      }
+    }
+
+    function handleRefusal(code) {
+      if (code === 'replaced') {
+        // The other tab goes on with this session. This one is a new player from now on.
+        try {
+          sessionStorage.removeItem('jelly_mp_session_token');
+          sessionStorage.removeItem('jelly_mp_rejoin_room');
+        } catch (_) { /* ignore */ }
+        state.rejoinableRoom = null;
+        state.sessionToken = getOrCreateSessionToken();
+      } else if (
+        (code === 'match_in_progress' || code === 'room_not_found') &&
+        state.rejoinableRoom && state.rejoinableRoom.toLowerCase() === state.selectedServer.toLowerCase()
+      ) {
+        state.rejoinableRoom = null;
+        setStoredRejoinRoom(null);
+      }
+      state.joinBlockedByLock = true;
+      state.refusalText = REFUSAL_TEXTS[code] || '서버가 연결을 거절했습니다.';
+      state.reconnecting = false;
+      cleanupSocket();
+      clearStageEntities();
+      state.lobbyOpen = true;
+      void refreshRoomsFromApi();
+      updateUiChrome();
+      showToast(`⚠️ ${state.refusalText}`);
+    }
+
+    function markSessionAlive() {
+      if (Date.now() - state.lastAliveMarkMs < 1000) return;
+      state.lastAliveMarkMs = Date.now();
+      try { localStorage.setItem(`jelly_mp_tab_alive_${state.sessionToken}`, String(Date.now())); } catch (_) { /* ignore */ }
+    }
+
+    function sendPing() {
+      state.lastPingSentAt = performance.now();
+      if (!state.awaitingReplySinceMs) state.awaitingReplySinceMs = state.lastPingSentAt;
+      sendJson({ type: 'ping', clientTimeMs: Date.now() });
+    }
+
+    // The C++ server drops a client that is silent for 10 seconds. The browser may not notice a dead
+    // connection for minutes, but the player can only return to the match for one minute.
+    function keepServerConnection() {
+      const nowMs = performance.now();
+      if (state.awaitingReplySinceMs && nowMs - state.awaitingReplySinceMs > 8000) {
+        handleConnectionLost();
+      } else if (nowMs - state.lastPingSentAt >= 4000) {
+        sendPing();
+      }
+    }
+
     function sendGameToHost(payload, opts) {
       if (!state.connected || !payload) return;
+      if (serverClient.active) {
+        serverClient.act(payload);
+        return;
+      }
       if (state.isHost && hostEngine && hostEngine.active) {
         hostEngine.handleClientMessage(state.myId, state.nickname, payload);
         return;
@@ -3350,6 +3580,7 @@
         state.myEatenUntilMs = 0;
         state.myPaintCount = 0;
         state.winnerName = null;
+        state.standings = [];
         state.clearSent = false;
         state.survivalKeys.clear();
         state.survivalLocal.alive = true;
@@ -3373,6 +3604,7 @@
         state.myAssignedColor = null;
         state.myPaintCount = 0;
         state.winnerName = null;
+        state.standings = [];
         state.worldMatchId = null;
         state.worldSeed = null;
         state.loadingToken = 0;
@@ -3388,6 +3620,11 @@
         }
         bridgeFlags.forcePlayerColor = null;
         bridgeFlags.paintJellies = null;
+      }
+      if (state.phase !== 'playing') {
+        state.serverFrame = null;
+        // A lost match is only back with its first frame, any other phase with its first message.
+        state.reconnecting = false;
       }
       // Remember active match room in sessionStorage so refresh/leave can rejoin
       if (state.phase === 'playing' && state.activeServer) {
@@ -3486,6 +3723,9 @@
         try { old.close(); } catch (_) { /* ignore */ }
       }
       state.connected = false;
+      serverClient.reset();
+      state.serverFrame = null;
+      state.awaitingReplySinceMs = 0;
       state.awaitingRejoinWelcome = false;
       state.pendingRejoinRestore = null;
       state.hostId = null;
@@ -3558,7 +3798,7 @@
 
           // Restore local bear state on mid-match rejoin (Classic / EatBattle / ColorPaint / Survival)
           state.awaitingRejoinWelcome = false;
-          if (msg.rejoined && state.phase === 'playing' && Array.isArray(msg.players)) {
+          if (!serverClient.active && msg.rejoined && state.phase === 'playing' && Array.isArray(msg.players)) {
             const me = msg.players.find((pl) => pl.id === state.myId);
             if (me) {
               if (state.selectedModeId === 'survival') {
@@ -3622,6 +3862,7 @@
         case 'phase_update':
         case 'ready_update':
           applyPhaseData(msg);
+          if (serverClient.active) syncSnapshot(msg.players);
           if (msg.content) {
             appendChat('', msg.content, true);
             showToast(msg.content);
@@ -3630,8 +3871,47 @@
           renderPlayersList(true);
           break;
 
+        // The next six only come from rooms of the C++ server.
+        case 'match_assigned':
+          state.selectedModeId = msg.selectedModeId;
+          state.selectedMode = msg.selectedMode;
+          state.targetColor = msg.targetColor;
+          state.targetScaleLevel = msg.targetScaleLevel;
+          checkAndReportClientLoaded();
+          break;
+
+        case 'match_start':
+          state.matchStartedAtMs = msg.matchStartedAtMs;
+          state.matchEndsAtMs = msg.matchEndsAtMs;
+          break;
+
+        case 'match_result':
+          state.winnerName = msg.winnerName;
+          state.standings = msg.standings;
+          break;
+
+        case 'player_emote':
+          // Our own emote is on screen since the button was pressed.
+          if (msg.playerId !== state.myId && emoteImages.has(msg.emoteId)) {
+            state.activeEmotes.set(msg.playerId, {
+              emoteId: msg.emoteId,
+              bornMs: performance.now(),
+              durationMs: EMOTE_DURATION_MS,
+            });
+          }
+          break;
+
+        case 'survival_flash':
+          state.survivalLocal.respawnFlashUntilMs = serverNow() + 1800;
+          break;
+
+        case 'player_eaten_by':
+          state.myEatenBy = msg.killerName;
+          break;
+
         case 'vote_update':
           applyPhaseData(msg);
+          if (serverClient.active) syncSnapshot(msg.players);
           if (msg.content) appendChat('', msg.content, true);
           updateVoteCardsDom();
           break;
@@ -3836,6 +4116,7 @@
     function connectToSelectedServer() {
       cleanupSocket();
       state.joinBlockedByLock = false;
+      state.refusalText = '';
       state.lastWelcomedRoom = null;
       const nickname = (elNickInput.value || '').trim() || '젤리곰';
       const serverId = normalizeServerId(state.selectedServer);
@@ -3862,11 +4143,13 @@
           room: state.selectedServer,
           clientType: 'game',
           sessionToken: state.sessionToken,
+          ...window.JellyServerClient.joinFields(),
         });
+        state.lastPingSentAt = performance.now();
         state.pingTimer = setInterval(() => {
-          state.lastPingSentAt = performance.now();
-          sendJson({ type: 'ping', clientTimeMs: Date.now() });
-        }, 4000);
+          if (serverClient.active) keepServerConnection();
+          else if (performance.now() - state.lastPingSentAt >= 4000) sendPing();
+        }, 1000);
         updateUiChrome();
       });
 
@@ -3874,6 +4157,12 @@
         if (state.ws !== ws) return;
         let msg;
         try { msg = JSON.parse(event.data); } catch { return; }
+        if (!msg || typeof msg.type !== 'string') return;
+        state.awaitingReplySinceMs = 0;
+        if (serverClient.active || window.JellyServerClient.isWelcome(msg)) {
+          if (msg.type !== 'pong') syncClockFromServer(msg.serverTimeMs, state.rttMs || 10);
+          if (serverClient.handle(msg)) return;
+        }
 
         switch (msg.type) {
           case 'join_rejected': {
@@ -4043,7 +4332,8 @@
             break;
 
           case 'error':
-            if (msg.content) showToast(`⚠️ ${msg.content}`);
+            if (msg.code) handleRefusal(msg.code);
+            else if (msg.content) showToast(`⚠️ ${msg.content}`);
             break;
 
           default:
@@ -4053,24 +4343,38 @@
       });
 
       ws.addEventListener('close', () => {
-        if (state.ws !== ws) return;
-        cleanupSocket();
-        clearStageEntities();
-        renderPlayersList(true);
-        updateUiChrome();
-
-        if (state.inStageFlow && !state.joinBlockedByLock) {
-          const delay = Math.min(10000, 1000 * Math.pow(2, state.reconnectAttempts));
-          state.reconnectAttempts++;
-          state.reconnectTimer = setTimeout(() => {
-            if (state.inStageFlow && !state.joinBlockedByLock) connectToSelectedServer();
-          }, delay);
-        }
+        if (state.ws === ws) handleConnectionLost();
       });
     }
 
+    function handleConnectionLost() {
+      // Shows that the game is coming back instead of an empty stage, also while further attempts fail.
+      state.reconnecting = state.inStageFlow && (state.reconnecting || serverClient.active);
+      cleanupSocket();
+      clearStageEntities();
+      renderPlayersList(true);
+      updateUiChrome();
+
+      if (state.inStageFlow && !state.joinBlockedByLock) {
+        const delay = Math.min(10000, 1000 * Math.pow(2, state.reconnectAttempts));
+        state.reconnectAttempts++;
+        state.reconnectTimer = setTimeout(() => {
+          if (state.inStageFlow && !state.joinBlockedByLock) connectToSelectedServer();
+        }, delay);
+      }
+    }
+
+    // Tells the C++ server that this player does not come back, so it does not keep the place.
+    function leaveServerRoom() {
+      serverClient.leave();
+      state.rejoinableRoom = null;
+      setStoredRejoinRoom(null);
+    }
+
     function leaveStage() {
+      if (serverClient.active) leaveServerRoom();
       state.inStageFlow = false;
+      state.reconnecting = false;
       state.joinBlockedByLock = false;
       cleanupSocket();
       clearStageEntities();
@@ -4102,6 +4406,11 @@
           return;
         }
         state.lobbyOpen = false;
+        if (serverClient.active) {
+          leaveServerRoom();
+          connectToSelectedServer();
+          return;
+        }
         sendJson({ type: 'change_room', room: nextId });
         updateUiChrome();
       } else if (state.inStageFlow) {
@@ -4166,7 +4475,7 @@
         if (state.inStageFlow && !state.connected && !state.joinBlockedByLock) {
           state.reconnectAttempts = 0;
           connectToSelectedServer();
-        } else if (state.connected) {
+        } else if (state.connected && !serverClient.active) {
           // If Host simulated a mid-air fall while our tab was backgrounded, adopt the Host's lower Y
           if (state.phase === 'playing' && state.selectedModeId === 'survival' && state.myId) {
             const me = state.players.find((pl) => pl.id === state.myId);
@@ -4184,12 +4493,16 @@
       if (state.connected) sendCurrentStateNow();
     });
 
-    setInterval(() => {
-      try { localStorage.setItem(`jelly_mp_tab_alive_${state.sessionToken}`, String(Date.now())); } catch (_) { /* ignore */ }
-    }, 1000);
-    window.addEventListener('beforeunload', () => {
+    markSessionAlive();
+    setInterval(markSessionAlive, 1000);
+    const releaseSession = () => {
       try { localStorage.removeItem(`jelly_mp_tab_alive_${state.sessionToken}`); } catch (_) { /* ignore */ }
-      if (state.connected && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    };
+    // Phones close and reload pages without beforeunload.
+    window.addEventListener('pagehide', releaseSession);
+    window.addEventListener('beforeunload', () => {
+      releaseSession();
+      if (state.connected && !serverClient.active && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
           let pos = null;
           let scale = 2;
@@ -4248,7 +4561,25 @@
     // ============================================================================
     let prevLoopMs = performance.now();
 
+    function reportLoadedToServer() {
+      const dbg = window.__jellyDebug;
+      if (!serverClient.needsLoadedReport() || !dbg || typeof dbg.getScreen !== 'function') return;
+      if (dbg.getScreen() < 8 || dbg.isRestarting()) return;
+      // These modes draw everything or all bears with the bridge's own renderer.
+      if (state.selectedModeId === 'survival' || state.selectedModeId === 'color_paint') {
+        if (bearRenderer.gl && bearRenderer.program && !bearRenderer.ready) {
+          if (!bearRenderer.loading) void bearRenderer.ensureAssetsLoaded();
+          return;
+        }
+      }
+      serverClient.reportLoaded();
+    }
+
     function checkAndReportClientLoaded() {
+      if (serverClient.active) {
+        reportLoadedToServer();
+        return;
+      }
       if (!state.connected || state.phase !== 'loading') return;
       const token = state.loadingToken || state.phaseEndsAtMs || 1;
       if (state.loadingReadySentToken === token) return;
@@ -4280,7 +4611,7 @@
     }
 
     function sendCurrentStateNow(fromBgPhysics = false) {
-      if (!state.connected) return;
+      if (!state.connected || serverClient.active) return;
       if (state.awaitingRejoinWelcome || state.pendingRejoinRestore) return;
       const dbgCheck = window.__jellyDebug;
       const curScreen = dbgCheck && typeof dbgCheck.getScreen === 'function' ? dbgCheck.getScreen() : 0;
@@ -4594,7 +4925,7 @@
         }
         state.prevPos = { x: pos.x, y: pos.y, z: pos.z };
 
-        if (state.phase === 'loading') {
+        if (state.phase === 'loading' || serverClient.active) {
           checkAndReportClientLoaded();
         }
         if (nowMs - state.lastSendAt >= 50) {
@@ -4904,6 +5235,7 @@
       syncCameraFromDebug();
       handleScreenAndNetwork(nowMs);
       syncEngineMenuLock();
+      if (serverClient.active) applyServerFrame(nowMs);
 
       const lerp = 1 - Math.exp(-18 * dt);
       for (const av of state.avatars.values()) {
@@ -4934,7 +5266,7 @@
 
       // Smoothly interpolate Mode 4 (Color Paint) wandering jellies & pass them to #gl-canvas depth-tested renderer
       if (isPaintView && state.colorPaint && Array.isArray(state.colorPaint.jellies)) {
-        const pLerp = 1 - Math.exp(-14 * dt);
+        const pLerp = serverClient.active ? 1 : 1 - Math.exp(-14 * dt);
         const seenIds = new Set();
         const renderList = [];
         for (const pj of state.colorPaint.jellies) {

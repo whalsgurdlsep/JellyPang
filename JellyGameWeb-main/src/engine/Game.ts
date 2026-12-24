@@ -1,4 +1,5 @@
 import type { ContentLoader } from './ContentLoader.ts';
+import { FollowCamera } from './FollowCamera.ts';
 import { clamp, type Quat, type Vec2, type Vec3 } from './Math3D.ts';
 import { PhysicsWorld, type PlayScenePhysicsJson } from './PhysicsWorld.ts';
 import {
@@ -109,10 +110,7 @@ export class Game {
   private world: PhysicsWorld;
   private motor: PlayerMotor;
   private readonly cameraRotation: Quat;
-  private readonly cameraOffset: Vec3;
-  private cameraPosition: Vec3;
-  private cameraVelocity: Vec3 = { x: 0, y: 0, z: 0 };
-  private readonly smoothSeconds: number;
+  private readonly camera: FollowCamera;
   private inputAxes: Vec2 = { x: 0, y: 0 };
   private paused = false;
 
@@ -126,13 +124,7 @@ export class Game {
     this.world = world;
     this.motor = this.makeMotor(worldVector(scene.spawn));
     this.cameraRotation = readRotation(scene.cameraRotation);
-    this.cameraOffset = worldVector(scene.cameraOffset);
-    this.cameraPosition = {
-      x: this.motor.getPosition().x + this.cameraOffset.x,
-      y: this.motor.getPosition().y + this.cameraOffset.y,
-      z: this.motor.getPosition().z + this.cameraOffset.z,
-    };
-    this.smoothSeconds = Math.min(scene.cameraSmooth, 0.16);
+    this.camera = this.createCamera();
   }
 
   static async create(content: ContentLoader, scene: PlaySceneGameJson, seed: number, report?: EventSink): Promise<Game> {
@@ -162,12 +154,16 @@ export class Game {
   placePlayer(position: Vec3): void {
     this.world.placePlayer(position);
     this.motor = this.makeMotor(position);
-    this.cameraPosition = {
-      x: position.x + this.cameraOffset.x,
-      y: position.y + this.cameraOffset.y,
-      z: position.z + this.cameraOffset.z,
-    };
-    this.cameraVelocity = { x: 0, y: 0, z: 0 };
+    this.camera.jumpTo(position);
+  }
+
+  /** A camera with the same framing for a world that this game does not simulate. */
+  createCamera(): FollowCamera {
+    return new FollowCamera(
+      worldVector(this.scene.cameraOffset),
+      Math.min(this.scene.cameraSmooth, 0.16),
+      this.motor.getPosition()
+    );
   }
 
   nudgePlayer(dx: number, dz: number, seconds: number): void {
@@ -211,30 +207,6 @@ export class Game {
     this.paused = false;
     this.inputAxes = { x: 0, y: 0 };
     this.placePlayer(worldVector(this.scene.spawn));
-  }
-
-  private updateCamera(seconds: number): void {
-    const pp = this.world.playerPosition();
-    const dest = { x: pp.x + this.cameraOffset.x, y: pp.y + this.cameraOffset.y, z: pp.z + this.cameraOffset.z };
-    const chX = this.cameraPosition.x - dest.x;
-    const chY = this.cameraPosition.y - dest.y;
-    const chZ = this.cameraPosition.z - dest.z;
-    const omega = 2 / Math.max(0.0001, this.smoothSeconds);
-    const x = omega * seconds;
-    const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
-    const tempX = (this.cameraVelocity.x + omega * chX) * seconds;
-    const tempY = (this.cameraVelocity.y + omega * chY) * seconds;
-    const tempZ = (this.cameraVelocity.z + omega * chZ) * seconds;
-    this.cameraVelocity = {
-      x: (this.cameraVelocity.x - omega * tempX) * decay,
-      y: (this.cameraVelocity.y - omega * tempY) * decay,
-      z: (this.cameraVelocity.z - omega * tempZ) * decay,
-    };
-    this.cameraPosition = {
-      x: dest.x + (chX + tempX) * decay,
-      y: dest.y + (chY + tempY) * decay,
-      z: dest.z + (chZ + tempZ) * decay,
-    };
   }
 
   setPaused(value: boolean): void {
@@ -296,7 +268,7 @@ export class Game {
           }
           break;
         case FramePhase.LateUpdate:
-          this.updateCamera(delta);
+          this.camera.follow(this.world.playerPosition(), delta);
           break;
         case FramePhase.Ui:
           this.session.updateUnscaled(delta);
@@ -320,7 +292,7 @@ export class Game {
   }
 
   getCameraPosition(): Vec3 {
-    return this.cameraPosition;
+    return this.camera.getPosition();
   }
 
   getCameraRotation(): Quat {

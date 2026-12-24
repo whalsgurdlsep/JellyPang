@@ -2,6 +2,7 @@ import { ClassicScene } from './ClassicScene.ts';
 import { ColorPaintScene } from './ColorPaintScene.ts';
 import { EatBattleScene } from './EatBattleScene.ts';
 import { LobbyScene } from './LobbyScene.ts';
+import { ServerMatchScene } from './ServerMatchScene.ts';
 import { SurvivalScene } from './SurvivalScene.ts';
 import type {
   IGameScene,
@@ -27,6 +28,7 @@ export class SceneManager {
     const eatBattle = new EatBattleScene();
     const survival = new SurvivalScene();
     const colorPaint = new ColorPaintScene();
+    const serverMatch = new ServerMatchScene();
     this.survivalScene = survival;
 
     this.scenes = new Map<SceneId, IGameScene>([
@@ -35,6 +37,7 @@ export class SceneManager {
       [eatBattle.id, eatBattle],
       [survival.id, survival],
       [colorPaint.id, colorPaint],
+      [serverMatch.id, serverMatch],
     ]);
 
     this.activeScene = lobby;
@@ -47,10 +50,15 @@ export class SceneManager {
 
   resolveDesiredSceneId(): SceneId {
     if (!this.ctx.ui.hasWorld()) return 'lobby';
+    if (this.ctx.mp.reconnecting) return 'lobby';
     if (!this.ctx.mp.connected) {
       return this.ctx.legacySuspendWorldRender ? 'survival' : 'classic';
     }
     if (this.ctx.mp.phase !== 'playing') return 'lobby';
+    if (this.ctx.mp.serverJudged) {
+      if (!this.ctx.mp.serverFrame) return 'lobby';
+      return this.ctx.mp.selectedModeId === 'survival' ? 'survival' : 'server_match';
+    }
     switch (this.ctx.mp.selectedModeId) {
       case 'eat_battle':
         return 'eat_battle';

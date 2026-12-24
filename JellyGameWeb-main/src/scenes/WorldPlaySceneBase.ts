@@ -1,3 +1,4 @@
+import type { DrawnWorld } from '../engine/DrawnWorld.ts';
 import { createEmptyInput, type GameInput } from '../engine/Game.ts';
 import {
   mat4Identity,
@@ -26,6 +27,10 @@ const TARGET_COLOR_TO_ENUM: Readonly<Record<string, ColorType>> = {
   Magenta: ColorType.Magenta,
   Yellow: ColorType.Yellow,
 };
+
+export function drawnWorld(ctx: SceneContext): DrawnWorld {
+  return ctx.mp.serverJudged && ctx.mp.phase === 'playing' ? ctx.received : ctx.local;
+}
 
 export function applyPendingRejoinRestore(ctx: SceneContext): void {
   const r = ctx.mp.pendingRejoinRestore;
@@ -313,7 +318,7 @@ export function stepPlayWorld(
 export function renderUiOnly(ctx: SceneContext, frameInput: SceneFrameInput): number {
   ctx.cameraState.valid = false;
   const tSub = performance.now();
-  const status = ctx.game.getSession().getState();
+  const status = drawnWorld(ctx).getStatus();
   ctx.renderer.beginGpuTimer();
   ctx.renderer.clearScreen(frameInput.width, frameInput.height);
   const sprites = ctx.ui.draw(
@@ -346,18 +351,19 @@ export function renderPlayWorld(
 ): { cpuClothMs: number; cpuSubmitMs: number } {
   const { width, height, renderWidth, renderHeight, canvasScale, orthographic, previewLens } =
     frameInput;
-  const status = ctx.game.getSession().getState();
+  const world = drawnWorld(ctx);
+  const status = world.getStatus();
   const delta =
-    ctx.game.isPaused() || status.outcome !== Outcome.Playing
+    world.isPaused() || status.outcome !== Outcome.Playing
       ? 0
       : Math.min(frameInput.rawSeconds, 1 / 15);
 
   const tCloth = performance.now();
   const aspect = width / height;
   const size = status.cameraSize;
-  const playerPos = ctx.game.getPlayer().getPosition();
-  const cameraPos = ctx.game.getCameraPosition();
-  const playerRot = ctx.game.getPlayer().getRotation();
+  const playerPos = world.getPlayerPosition();
+  const cameraPos = world.getCameraPosition();
+  const playerRot = world.getPlayerRotation();
   const camRot = convertRotation(ctx.game.getCameraRotation());
   const view = mat4Invert(makeTransform(cameraPos, camRot, { x: 1, y: 1, z: 1 }));
   const projection = orthographic
@@ -380,19 +386,18 @@ export function renderPlayWorld(
   ctx.cameraState.valid = true;
 
   const items: RenderItem[] = [];
-  const physics = ctx.game.getPhysics();
 
   for (const item of ctx.terrain) {
-    if (physics.rendererHidden(item.id)) continue;
+    if (world.rendererHidden(item.id)) continue;
     let model: Mat4 = new Float32Array(item.baseModel);
     let mesh = item.baseMesh;
     if (item.bodyId) {
-      model = mat4Mul(physics.bodyTransform(item.bodyId), model);
+      model = mat4Mul(world.bodyTransform(item.bodyId), model);
     }
     if (item.scale) {
       model[13] -= status.scaleDepth;
     }
-    const pt = physics.puddingTime(item.id);
+    const pt = world.puddingTime(item.id);
     if (pt !== null) {
       const clip = ctx.puddingMotions.get(item.id);
       if (clip) {
@@ -400,7 +405,7 @@ export function renderPlayWorld(
         if (anim) mesh = anim;
       }
     }
-    model = mat4Mul(physics.rotorTransform(item.id), model);
+    model = mat4Mul(world.rotorTransform(item.id), model);
     items.push({ source: item.source, mesh, model, isPlayer: false });
   }
 
@@ -410,11 +415,11 @@ export function renderPlayWorld(
     dir: Vec2;
   }> = [];
   if (!opts.hideOriginalJellies && !ctx.legacyHideOriginalJellies) {
-    const jellies = physics.getJellies();
+    const jellies = world.getJellies();
     const maxNpcShadowDistSq = 95 * 95;
     for (let i = 0; i < jellies.length; i++) {
       const jelly = jellies[i];
-      if (jelly.isConsumed()) continue;
+      if (jelly.consumed) continue;
       const visual =
         jelly.visualTemplate >= 0 ? ctx.spawnedDraws[jelly.visualTemplate] : ctx.jellyDraws[jelly.id];
       if (!visual) continue;
@@ -474,13 +479,13 @@ export function renderPlayWorld(
     activePlayerMesh = ctx.syncMeshCache.get(ctx.failureFrames[idx]) ?? ctx.playerDynamicMesh;
   } else {
     const verts = ctx.playerVisual.update(
-      ctx.game.getPlayer().getMode(),
+      world.getPlayerMode(),
       delta,
       pModel,
       ctx.gravity,
-      ctx.game.getSession().isScaleBlending(),
-      ctx.game.isPaused(),
-      ctx.game.getPlayer().getJumpCount()
+      world.isScaleBlending(),
+      world.isPaused(),
+      world.getJumpCount()
     );
     if (verts) ctx.playerDynamicMesh.updateVertices(verts);
   }
@@ -491,7 +496,9 @@ export function renderPlayWorld(
     y: activeColor.g / 255,
     z: activeColor.b / 255,
   };
-  items.push({ source: ctx.playerSource, mesh: activePlayerMesh, model: pModel, isPlayer: true });
+  if (world.isPlayerVisible()) {
+    items.push({ source: ctx.playerSource, mesh: activePlayerMesh, model: pModel, isPlayer: true });
+  }
 
   const dropShadows: Vec4[] = [];
   const dropShadowDirs: Vec2[] = [];
@@ -499,7 +506,7 @@ export function renderPlayWorld(
     ctx.mp.connected &&
     ctx.mp.selectedModeId === 'eat_battle' &&
     ctx.mp.myEatenUntilMs > ctx.mp.serverNowMs;
-  if (!isLocalEaten && status.outcome !== Outcome.Failure) {
+  if (!isLocalEaten && world.isPlayerVisible() && status.outcome !== Outcome.Failure) {
     const footY = playerPos.y - 0.74 * status.modelScale;
     const rLen = Math.hypot(pTransform[0], pTransform[2]);
     dropShadows.push({
@@ -591,10 +598,7 @@ export function renderPlayWorld(
     renderHeight
   );
 
-  const goalReached =
-    ctx.game.getSession().classify(status.systemColor) === status.targetType &&
-    status.level === status.targetLevel;
-  const sprites = ctx.ui.draw(status, goalReached, viewProjection, playerPos, canvasScale);
+  const sprites = ctx.ui.draw(status, world.isGoalReached(), viewProjection, playerPos, canvasScale);
   ctx.renderer.drawSprites(sprites, canvasScale, width, height, false);
   ctx.renderer.endGpuTimer();
   const cpuSubmitMs = performance.now() - tSub;
