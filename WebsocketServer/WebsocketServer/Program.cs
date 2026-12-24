@@ -112,10 +112,11 @@ app.Map("/ws/jelly", async (HttpContext context, RelayWebSocketHandler handler, 
     await handler.HandleAsync(context, ct, defaultClientType: "game");
 });
 
-app.Map("/ws", async (HttpContext context, RelayWebSocketHandler handler, CancellationToken ct) =>
-{
-    await handler.HandleAsync(context, ct, defaultClientType: "chat");
-});
+// [CHAT DISABLED] 채팅 전용 WebSocket 엔드포인트 비활성화
+// app.Map("/ws", async (HttpContext context, RelayWebSocketHandler handler, CancellationToken ct) =>
+// {
+//     await handler.HandleAsync(context, ct, defaultClientType: "chat");
+// });
 
 // ============================================================================
 // REST API Endpoints (Generic Room Registry & Clock Sync Only)

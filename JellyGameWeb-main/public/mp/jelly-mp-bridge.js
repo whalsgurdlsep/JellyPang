@@ -1674,6 +1674,29 @@
     const bearRenderer = new RemoteBearRenderer(glOverlay);
     const ctx2d = hudOverlay.getContext('2d');
 
+    const EMOTE_DEFS = [
+      { id: 'happy', label: '기쁨', src: '/mp/emotes/01_happy.png' },
+      { id: 'love', label: '하트', src: '/mp/emotes/02_love.png' },
+      { id: 'laugh', label: '웃음', src: '/mp/emotes/03_laugh.png' },
+      { id: 'thumbs_up', label: '엄지척', src: '/mp/emotes/04_thumbs_up.png' },
+      { id: 'angry', label: '화남', src: '/mp/emotes/05_angry.png' },
+      { id: 'sad', label: '슬픔', src: '/mp/emotes/06_sad.png' },
+      { id: 'shocked', label: '놀람', src: '/mp/emotes/07_shocked.png' },
+      { id: 'confused', label: '어리둥절', src: '/mp/emotes/08_confused.png' },
+    ];
+    const EMOTE_DURATION_MS = 3200;
+    const emoteImages = new Map();
+    for (const def of EMOTE_DEFS) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = def.src;
+      emoteImages.set(def.id, img);
+    }
+
+    const emoteButtonsHtml = EMOTE_DEFS.map((def) =>
+      `<button type="button" class="mp-emote-btn" data-emote-id="${def.id}" title="${def.label}" aria-label="${def.label}"><img src="${def.src}" alt="${def.label}" draggable="false" /></button>`
+    ).join('');
+
     const savedNick = localStorage.getItem('jelly_mp_nick') || '';
     const savedServer = localStorage.getItem('jelly_mp_server') || 'server-1';
 
@@ -1691,6 +1714,16 @@
         <div class="mp-mode2-quest-sub">작은 젤리곰을 잡아먹어 1등이 되세요!</div>
       </div>
 
+      <div id="mp-emote-box" class="mp-emote-box hidden" role="toolbar" aria-label="이모티콘">
+        <div class="mp-emote-body">
+          <div class="mp-emote-grid">${emoteButtonsHtml}</div>
+        </div>
+        <button id="mp-emote-toggle" class="mp-emote-toggle" type="button" title="이모티콘 접기" aria-label="이모티콘 접기" aria-expanded="true">
+          <img class="mp-emote-toggle-icon" src="/mp/emotes/01_happy.png" alt="" draggable="false" />
+          <span class="mp-emote-toggle-arrow">◀</span>
+        </button>
+      </div>
+
       <div class="mp-topbar">
         <button id="mp-status-pill" class="mp-pill" type="button" title="방 선택 열기/닫기">
           <span id="mp-dot" class="mp-dot"></span>
@@ -1702,7 +1735,8 @@
 
       <div id="mp-lobby-panel" class="mp-lobby-panel">
         <div class="mp-panel-header">
-          <span>🎪 무대 방 선택 (게임 · 채팅 통합)</span>
+          <!-- [CHAT DISABLED] <span>🎪 무대 방 선택 (게임 · 채팅 통합)</span> -->
+          <span>🎪 무대 방 선택</span>
           <button id="mp-lobby-close" class="mp-close-btn" type="button" aria-label="닫기">✕</button>
         </div>
 
@@ -1727,7 +1761,7 @@
 
         <div class="mp-links-row">
           <span id="mp-stage-mode-label">대기 중 (START 시 입장)</span>
-          <a class="mp-chat-link" href="/chat.html" target="_blank" rel="noopener">통합 채팅창 ↗</a>
+          <!-- [CHAT DISABLED] <a class="mp-chat-link" href="/chat.html" target="_blank" rel="noopener">통합 채팅창 ↗</a> -->
         </div>
       </div>
 
@@ -1741,6 +1775,7 @@
         <div id="mp-players-list" class="mp-players-list"></div>
       </div>
 
+      <!-- [CHAT DISABLED]
       <div id="mp-chat-panel" class="mp-chat-panel hidden">
         <div class="mp-chat-header">
           <span id="mp-chat-title">💬 통합 방 채팅</span>
@@ -1752,6 +1787,7 @@
           <button class="mp-chat-send" type="submit">전송</button>
         </form>
       </div>
+      -->
 
       <div id="mp-toasts" class="mp-toasts"></div>
     `;
@@ -1759,6 +1795,9 @@
 
     const elMatchHud = document.getElementById('mp-match-hud');
     const elMode2Quest = document.getElementById('mp-mode2-quest');
+    const elEmoteBox = document.getElementById('mp-emote-box');
+    const elEmoteToggle = document.getElementById('mp-emote-toggle');
+    const elEmoteToggleArrow = elEmoteToggle ? elEmoteToggle.querySelector('.mp-emote-toggle-arrow') : null;
     const elTopbar = root.querySelector('.mp-topbar');
     const elModeChip = document.getElementById('mp-mode-chip');
     const elServerClock = document.getElementById('mp-server-clock');
@@ -1782,12 +1821,13 @@
     const elRoomBadge = document.getElementById('mp-room-badge');
     const elGoalMini = document.getElementById('mp-goal-mini');
     const elPlayersList = document.getElementById('mp-players-list');
-    const elChatPanel = document.getElementById('mp-chat-panel');
-    const elChatTitle = document.getElementById('mp-chat-title');
-    const elChatUsersCount = document.getElementById('mp-chat-users-count');
-    const elChatLog = document.getElementById('mp-chat-log');
-    const elChatForm = document.getElementById('mp-chat-form');
-    const elChatInput = document.getElementById('mp-chat-input');
+    // [CHAT DISABLED]
+    // const elChatPanel = document.getElementById('mp-chat-panel');
+    // const elChatTitle = document.getElementById('mp-chat-title');
+    // const elChatUsersCount = document.getElementById('mp-chat-users-count');
+    // const elChatLog = document.getElementById('mp-chat-log');
+    // const elChatForm = document.getElementById('mp-chat-form');
+    // const elChatInput = document.getElementById('mp-chat-input');
     const elToasts = document.getElementById('mp-toasts');
 
     elNickInput.value = savedNick;
@@ -1954,6 +1994,7 @@
       roomUsers: [],
       avatars: new Map(),
       eatRings: [],
+      activeEmotes: new Map(),
       lastSendAt: 0,
       prevPos: null,
       fallbackYaw: 0,
@@ -2141,17 +2182,18 @@
         return;
       }
 
-      if (e.code === 'Enter' && state.connected && !e.repeat) {
-        const dbg = window.__jellyDebug;
-        const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
-        if (screen >= 8) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          elChatPanel.classList.remove('hidden');
-          elChatInput.focus();
-          return;
-        }
-      }
+      // [CHAT DISABLED]
+      // if (e.code === 'Enter' && state.connected && !e.repeat) {
+      //   const dbg = window.__jellyDebug;
+      //   const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
+      //   if (screen >= 8) {
+      //     e.preventDefault();
+      //     e.stopImmediatePropagation();
+      //     elChatPanel.classList.remove('hidden');
+      //     elChatInput.focus();
+      //     return;
+      //   }
+      // }
 
       // Mode 3 (Survival): capture WASD / Arrow / Space only when SceneManager API is unavailable
       if (!hasSceneManagerApi()) {
@@ -2221,23 +2263,24 @@
     }
 
     function appendChat(sender, content, isSystem, clientType) {
-      const line = document.createElement('div');
-      line.className = 'mp-chat-line' + (isSystem ? ' system' : '');
-      if (isSystem) {
-        line.textContent = content;
-      } else {
-        const spanSender = document.createElement('span');
-        spanSender.className = 'mp-chat-sender' + (clientType === 'chat' ? ' chat-role' : '');
-        const badge = clientType === 'chat' ? '[채팅] ' : '';
-        spanSender.textContent = `${badge}${sender}:`;
-        const spanText = document.createElement('span');
-        spanText.textContent = content;
-        line.appendChild(spanSender);
-        line.appendChild(spanText);
-      }
-      elChatLog.appendChild(line);
-      while (elChatLog.children.length > 50) elChatLog.removeChild(elChatLog.firstChild);
-      elChatLog.scrollTop = elChatLog.scrollHeight;
+      // [CHAT DISABLED]
+      // const line = document.createElement('div');
+      // line.className = 'mp-chat-line' + (isSystem ? ' system' : '');
+      // if (isSystem) {
+      //   line.textContent = content;
+      // } else {
+      //   const spanSender = document.createElement('span');
+      //   spanSender.className = 'mp-chat-sender' + (clientType === 'chat' ? ' chat-role' : '');
+      //   const badge = clientType === 'chat' ? '[채팅] ' : '';
+      //   spanSender.textContent = `${badge}${sender}:`;
+      //   const spanText = document.createElement('span');
+      //   spanText.textContent = content;
+      //   line.appendChild(spanSender);
+      //   line.appendChild(spanText);
+      // }
+      // elChatLog.appendChild(line);
+      // while (elChatLog.children.length > 50) elChatLog.removeChild(elChatLog.firstChild);
+      // elChatLog.scrollTop = elChatLog.scrollHeight;
     }
 
     function phaseKorean(phase, modeName) {
@@ -2293,7 +2336,8 @@
 
         const counts = document.createElement('div');
         counts.className = 'mp-server-counts';
-        counts.textContent = `🎮 ${srv.gamePlayers ?? 0} · 💬 ${srv.chatUsers ?? 0}`;
+        // [CHAT DISABLED] counts.textContent = `🎮 ${srv.gamePlayers ?? 0} · 💬 ${srv.chatUsers ?? 0}`;
+        counts.textContent = `🎮 ${srv.gamePlayers ?? 0}`;
 
         const tag = document.createElement('span');
         tag.className = 'mp-phase-tag' + (isLocked ? ' locked' : '');
@@ -2326,8 +2370,8 @@
         elPillText.textContent = label;
         elRtt.textContent = state.rttMs !== null ? `${state.rttMs}ms` : '';
         elRosterToggle.style.display = '';
-        elChatPanel.classList.remove('hidden');
-        elChatTitle.textContent = `💬 ${label} 채팅`;
+        // [CHAT DISABLED] elChatPanel.classList.remove('hidden');
+        // [CHAT DISABLED] elChatTitle.textContent = `💬 ${label} 채팅`;
         elStartHint.className = 'mp-start-hint online';
         elStartHint.innerHTML = `✅ <b>${label}</b> 접속 중 (${phaseKorean(state.phase, state.selectedMode?.shortName)}). 대기 중인 다른 방을 누르면 이동합니다.`;
         elStageModeLabel.textContent = `접속 중 (#${state.activeServer})`;
@@ -2344,7 +2388,7 @@
         elPillText.textContent = `대기 · ${selectedLabel}`;
         elRtt.textContent = '';
         elRosterToggle.style.display = 'none';
-        elChatPanel.classList.add('hidden');
+        // [CHAT DISABLED] elChatPanel.classList.add('hidden');
         elStartHint.className = 'mp-start-hint';
         elStartHint.innerHTML = state.joinBlockedByLock
           ? `🔒 선택한 방은 이미 시작되었습니다. <b>대기 중인 방</b>을 선택하거나 <b>+ 방 만들기</b>를 눌러주세요!`
@@ -2401,6 +2445,80 @@
       setStyleIfChanged(elLobbyPanel, 'top', `${panelTopPx}px`);
     }
 
+    function triggerLocalEmote(emoteId) {
+      if (!emoteImages.has(emoteId)) return;
+      state.activeEmotes.set('__local__', {
+        emoteId,
+        bornMs: performance.now(),
+        durationMs: EMOTE_DURATION_MS,
+      });
+      if (state.connected) {
+        sendJson({
+          type: 'relay',
+          target: 'others',
+          dropIfBusy: true,
+          payload: { type: 'player_emote', emoteId },
+        });
+      }
+    }
+
+    const EMOTE_COLLAPSED_KEY = 'jelly_mp_emote_collapsed';
+    let emoteCollapsed = false;
+    try {
+      emoteCollapsed = localStorage.getItem(EMOTE_COLLAPSED_KEY) === '1';
+    } catch (_) { /* ignore */ }
+
+    function applyEmoteCollapsed(collapsed) {
+      emoteCollapsed = !!collapsed;
+      if (elEmoteBox) elEmoteBox.classList.toggle('collapsed', emoteCollapsed);
+      if (elEmoteToggleArrow) elEmoteToggleArrow.textContent = emoteCollapsed ? '▶' : '◀';
+      if (elEmoteToggle) {
+        const label = emoteCollapsed ? '이모티콘 펼치기' : '이모티콘 접기';
+        elEmoteToggle.title = label;
+        elEmoteToggle.setAttribute('aria-label', label);
+        elEmoteToggle.setAttribute('aria-expanded', String(!emoteCollapsed));
+      }
+      try {
+        localStorage.setItem(EMOTE_COLLAPSED_KEY, emoteCollapsed ? '1' : '0');
+      } catch (_) { /* ignore */ }
+    }
+
+    applyEmoteCollapsed(emoteCollapsed);
+
+    if (elEmoteToggle) {
+      elEmoteToggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        elEmoteToggle.blur();
+        applyEmoteCollapsed(!emoteCollapsed);
+      });
+    }
+
+    if (elEmoteBox) {
+      elEmoteBox.addEventListener('click', (e) => {
+        const btn = e.target.closest('.mp-emote-btn');
+        if (!btn) return;
+        e.stopPropagation();
+        const emoteId = btn.dataset.emoteId;
+        btn.blur();
+        if (emoteId) triggerLocalEmote(emoteId);
+      });
+    }
+
+    function syncEmoteBoxLayout(metrics, isPlayingSurvival) {
+      if (!elEmoteBox) return;
+      const show = Boolean(metrics && metrics.inGameHudVisible);
+      elEmoteBox.classList.toggle('hidden', !show);
+      if (!show) return;
+
+      let topPx = 220;
+      if (!isPlayingSurvival && metrics.hudCurrent) {
+        topPx = Math.round(metrics.hudCurrent.bottom + 8);
+      } else if (metrics.goal) {
+        topPx = Math.round(metrics.goal.bottom + 10);
+      }
+      setStyleIfChanged(elEmoteBox, 'top', `${topPx}px`);
+    }
+
     function updateMatchHudBar() {
       const dbg = window.__jellyDebug;
       const screen = dbg && typeof dbg.getScreen === 'function' ? dbg.getScreen() : 0;
@@ -2413,6 +2531,7 @@
       const metrics = dbg && typeof dbg.getHudLayoutMetrics === 'function' ? dbg.getHudLayoutMetrics() : null;
       const hudActive = Boolean(metrics && metrics.inGameHudVisible && !isPlayingSurvival);
       syncResponsiveOverlayLayout(metrics, hudActive);
+      syncEmoteBoxLayout(metrics, isPlayingSurvival);
 
       // Position custom mode quest speech bubble over Mode 1 quest bubble for Modes 2, 3, 4
       if (isPlayingBattle || isPlayingSurvival || isPlayingPaint) {
@@ -2545,7 +2664,7 @@
 
       const label = state.activeServerLabel || getServerLabel(state.activeServer);
       elRoomBadge.textContent = `${label} (${state.players.length}명)`;
-      elChatUsersCount.textContent = state.roomUsers.length > 0 ? `전체 ${state.roomUsers.length}명` : '';
+      // [CHAT DISABLED] elChatUsersCount.textContent = state.roomUsers.length > 0 ? `전체 ${state.roomUsers.length}명` : '';
 
       const isBattle = state.selectedModeId === 'eat_battle';
       const isSurvival = state.selectedModeId === 'survival';
@@ -3100,6 +3219,7 @@
     function clearStageEntities() {
       state.avatars.clear();
       state.eatRings.length = 0;
+      state.activeEmotes.clear();
       state.players = [];
       state.roomUsers = [];
       if (glOverlayVisible) {
@@ -3683,7 +3803,7 @@
           case 'relay_welcome': {
             if (hostEngine) hostEngine.stop();
             clearStageEntities();
-            elChatLog.innerHTML = '';
+            // [CHAT DISABLED] elChatLog.innerHTML = '';
             state.lastWelcomedRoom = null;
 
             state.myId = msg.clientId || msg.senderId || null;
@@ -3723,9 +3843,10 @@
             if (state.isHost && hostEngine && msg.peer) {
               hostEngine.onPeerJoined(msg.peer);
             }
-            if (msg.clientType === 'chat' && msg.content) {
-              appendChat('', msg.content, true);
-            }
+            // [CHAT DISABLED]
+            // if (msg.clientType === 'chat' && msg.content) {
+            //   appendChat('', msg.content, true);
+            // }
             renderPlayersList(true);
             break;
           }
@@ -3740,9 +3861,10 @@
             } else if (msg.clientType === 'game' && leftId && state.phase !== 'playing') {
               state.avatars.delete(leftId);
             }
-            if (msg.clientType === 'chat' && msg.content) {
-              appendChat('', msg.content, true);
-            }
+            // [CHAT DISABLED]
+            // if (msg.clientType === 'chat' && msg.content) {
+            //   appendChat('', msg.content, true);
+            // }
             renderPlayersList(true);
             break;
           }
@@ -3775,6 +3897,16 @@
           case 'relay': {
             const inner = msg.payload;
             if (!inner || typeof inner.type !== 'string') break;
+            if (inner.type === 'player_emote' && typeof inner.emoteId === 'string' && emoteImages.has(inner.emoteId)) {
+              if (msg.senderId && msg.senderId !== state.myId) {
+                state.activeEmotes.set(msg.senderId, {
+                  emoteId: inner.emoteId,
+                  bornMs: performance.now(),
+                  durationMs: EMOTE_DURATION_MS,
+                });
+              }
+              break;
+            }
             if (state.isHost && hostEngine && hostEngine.active && CLIENT_TO_HOST_TYPES.has(inner.type)) {
               hostEngine.handleClientMessage(msg.senderId, msg.sender, inner);
             } else if (!state.hostId || !msg.senderId || msg.senderId === state.hostId) {
@@ -3799,7 +3931,7 @@
             break;
 
           case 'chat':
-            appendChat(msg.sender || '익명', msg.content || '', false, msg.clientType);
+            // [CHAT DISABLED] appendChat(msg.sender || '익명', msg.content || '', false, msg.clientType);
             break;
 
           case 'system':
@@ -3924,13 +4056,14 @@
       }
     });
 
-    elChatForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const text = elChatInput.value.trim();
-      if (text && state.connected) sendJson({ type: 'chat', content: text });
-      elChatInput.value = '';
-      elChatInput.blur();
-    });
+    // [CHAT DISABLED]
+    // elChatForm.addEventListener('submit', (e) => {
+    //   e.preventDefault();
+    //   const text = elChatInput.value.trim();
+    //   if (text && state.connected) sendJson({ type: 'chat', content: text });
+    //   elChatInput.value = '';
+    //   elChatInput.blur();
+    // });
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && state.connected) {
@@ -4340,6 +4473,79 @@
       state.prevScreen = screen;
     }
 
+    function drawEmoteSpeechBubble(anchorX, anchorY, emoteId, bornMs, durationMs, nowMs, dpr, w, h) {
+      const elapsed = nowMs - bornMs;
+      if (elapsed < 0 || elapsed >= durationMs) return false;
+      const img = emoteImages.get(emoteId);
+      if (!img || !img.complete || img.naturalWidth === 0) return true;
+
+      let scale = 1;
+      if (elapsed < 220) {
+        const t = Math.max(0, Math.min(1, elapsed / 220)) - 1;
+        scale = Math.max(0.1, 1 + t * t * (2.70158 * t + 1.70158));
+      }
+      let alpha = 1;
+      if (elapsed > durationMs - 500) {
+        alpha = Math.max(0, (durationMs - elapsed) / 500);
+      }
+
+      const bob = Math.sin(elapsed * 0.0055) * 2.5 * dpr;
+      const bw = 68 * dpr;
+      const bh = 66 * dpr;
+      const tailH = 10 * dpr;
+      const tailHalfW = 7 * dpr;
+      const radius = 15 * dpr;
+      const margin = 10 * dpr;
+
+      const cx = Math.max(bw * 0.5 + margin, Math.min(w - bw * 0.5 - margin, anchorX));
+      const tipY = Math.max(bh + tailH + margin, Math.min(h - margin, anchorY + bob));
+      const tailOffset = Math.max(-bw * 0.25, Math.min(bw * 0.25, anchorX - cx));
+
+      ctx2d.save();
+      ctx2d.globalAlpha = alpha;
+      ctx2d.translate(cx, tipY);
+      ctx2d.scale(scale, scale);
+
+      const left = -bw * 0.5;
+      const top = -bh - tailH;
+      const right = bw * 0.5;
+      const bottom = -tailH;
+
+      // Speech bubble path with bottom pointer tail
+      ctx2d.beginPath();
+      ctx2d.moveTo(left + radius, top);
+      ctx2d.lineTo(right - radius, top);
+      ctx2d.quadraticCurveTo(right, top, right, top + radius);
+      ctx2d.lineTo(right, bottom - radius);
+      ctx2d.quadraticCurveTo(right, bottom, right - radius, bottom);
+      ctx2d.lineTo(tailOffset + tailHalfW, bottom);
+      ctx2d.lineTo(tailOffset, 0);
+      ctx2d.lineTo(tailOffset - tailHalfW, bottom);
+      ctx2d.lineTo(left + radius, bottom);
+      ctx2d.quadraticCurveTo(left, bottom, left, bottom - radius);
+      ctx2d.lineTo(left, top + radius);
+      ctx2d.quadraticCurveTo(left, top, left + radius, top);
+      ctx2d.closePath();
+
+      ctx2d.shadowColor = 'rgba(0, 0, 0, 0.28)';
+      ctx2d.shadowBlur = 10 * dpr;
+      ctx2d.shadowOffsetY = 3 * dpr;
+      ctx2d.fillStyle = 'rgba(255, 252, 246, 0.96)';
+      ctx2d.fill();
+
+      ctx2d.shadowColor = 'transparent';
+      ctx2d.shadowBlur = 0;
+      ctx2d.shadowOffsetY = 0;
+      ctx2d.lineWidth = 2.2 * dpr;
+      ctx2d.strokeStyle = 'rgba(68, 46, 40, 0.85)';
+      ctx2d.stroke();
+
+      const imgSize = 54 * dpr;
+      ctx2d.drawImage(img, -imgSize * 0.5, top + (bh - imgSize) * 0.5, imgSize, imgSize);
+      ctx2d.restore();
+      return true;
+    }
+
     function draw2DOverlay(nowMs, showWorld, sNow, activeVp, isSurvivalView) {
       if (!ctx2d) return;
       const w = gameCanvas.width || 1, h = gameCanvas.height || 1;
@@ -4475,6 +4681,56 @@
 
         ctx2d.fillStyle = av.cleared ? '#fef08a' : '#fff7ed';
         ctx2d.fillText(label, pt.x + dotR + 3 * dpr, pt.y + 0.5 * dpr);
+
+        const remoteEmote = state.activeEmotes.get(av.id);
+        if (remoteEmote) {
+          const alive = drawEmoteSpeechBubble(
+            pt.x,
+            by - 6 * dpr,
+            remoteEmote.emoteId,
+            remoteEmote.bornMs,
+            remoteEmote.durationMs,
+            nowMs,
+            dpr,
+            w,
+            h
+          );
+          if (!alive) state.activeEmotes.delete(av.id);
+        }
+      }
+
+      // Prune expired emote entries
+      for (const [key, em] of state.activeEmotes.entries()) {
+        if (nowMs - em.bornMs >= em.durationMs) {
+          state.activeEmotes.delete(key);
+        }
+      }
+
+      // Draw local player's emote speech bubble above their bear
+      const localEmote = state.activeEmotes.get('__local__');
+      if (localEmote && myPos) {
+        const localEaten = isBattle && state.myEatenUntilMs > sNow;
+        const localAlive = !isSurvivalView || state.survivalLocal.alive;
+        if (!localEaten && localAlive) {
+          const myScale = isSurvivalView
+            ? Math.max(1.5, state.survivalLocal.scale || 2)
+            : Math.max(1.5, (myStatus && myStatus.modelScale) || 2);
+          const myHeadY = myPos.y + Math.max(1.8, myScale * 1.18);
+          const myPt = projectWorldToScreen(activeVp, myPos.x, myHeadY, myPos.z, w, h);
+          if (myPt) {
+            drawEmoteSpeechBubble(
+              myPt.x,
+              myPt.y - 6 * dpr,
+              localEmote.emoteId,
+              localEmote.bornMs,
+              localEmote.durationMs,
+              nowMs,
+              dpr,
+              w,
+              h
+            );
+          }
+        }
       }
       ctx2d.restore();
     }
@@ -4486,8 +4742,9 @@
       const sNow = serverNow();
       syncCameraFromDebug();
       const isSurvivalView = state.connected && screen === 8 && state.phase === 'playing' && state.selectedModeId === 'survival' && !!state.survival;
-      const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
-      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0);
+      const showWorld = screen >= 8 && cameraCapture.valid && (!state.connected || state.phase === 'playing');
+      const hasActiveEmotes = state.activeEmotes.size > 0;
+      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0 || hasActiveEmotes);
       if (needHudOverlay) {
         if (!hudOverlayVisible) {
           hudOverlay.style.display = '';
@@ -4580,9 +4837,10 @@
         if (hasDirectSuspendWorldApi()) window.__jellyDebug.setSuspendWorldRender(isSurvivalView);
       }
 
-      const showWorld = state.connected && screen >= 8 && cameraCapture.valid;
-      const needGlOverlay = isSurvivalView || (!nativeRemoteBears && showWorld && state.avatars.size > 0);
-      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0);
+      const showWorld = screen >= 8 && cameraCapture.valid && (!state.connected || state.phase === 'playing');
+      const hasActiveEmotes = state.activeEmotes.size > 0;
+      const needGlOverlay = isSurvivalView || (!nativeRemoteBears && state.connected && showWorld && state.avatars.size > 0);
+      const needHudOverlay = (isSurvivalView || showWorld) && (state.avatars.size > 0 || state.eatRings.length > 0 || hasActiveEmotes);
 
       if (needGlOverlay) {
         if (!glOverlayVisible) {
