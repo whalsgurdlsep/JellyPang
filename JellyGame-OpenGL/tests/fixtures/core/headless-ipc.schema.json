@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JellyGameHeadless IPC v1",
+  "type": "object",
+  "required": ["version", "matchId", "hostGeneration", "type"],
+  "properties": {
+    "version": {"const": 1},
+    "matchId": {"$ref": "core.schema.json#/$defs/id"},
+    "hostGeneration": {"$ref": "core.schema.json#/$defs/counter", "minimum": 1}
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "type": {"const": "match_init"},
+        "config": {"$ref": "core.schema.json#/$defs/config"},
+        "participants": {"$ref": "core.schema.json#/$defs/headlessReplay/properties/participants", "minItems": 2}
+      },
+      "required": ["config", "participants"]
+    },
+    {
+      "properties": {
+        "type": {"const": "match_start"},
+        "serverTimeMs": {"$ref": "core.schema.json#/$defs/counter"},
+        "startAtMs": {"$ref": "core.schema.json#/$defs/counter"}
+      },
+      "dependentRequired": {
+        "serverTimeMs": ["startAtMs"],
+        "startAtMs": ["serverTimeMs"]
+      }
+    },
+    {
+      "$ref": "core.schema.json#/$defs/input",
+      "properties": {"senderId": {"$ref": "core.schema.json#/$defs/id"}},
+      "required": ["senderId"]
+    },
+    {"properties": {"type": {"enum": ["match_abort", "host_ready"]}}},
+    {
+      "properties": {"type": {"const": "host_failed"}},
+      "required": ["reason", "exitCode"],
+      "oneOf": [
+        {"properties": {"reason": {"const": "invalid_request"}, "exitCode": {"const": 3}}},
+        {"properties": {"reason": {"const": "map_error"}, "exitCode": {"const": 4}}},
+        {"properties": {"reason": {"const": "version_mismatch"}, "exitCode": {"const": 5}}}
+      ]
+    },
+    {
+      "properties": {
+        "type": {"const": "host_stopped"},
+        "reason": {"const": "aborted"},
+        "tick": {"$ref": "core.schema.json#/$defs/counter"}
+      },
+      "required": ["reason", "tick"]
+    },
+    {"$ref": "core.schema.json#/$defs/snapshot"},
+    {"$ref": "core.schema.json#/$defs/event"},
+    {"$ref": "core.schema.json#/$defs/result"}
+  ]
+}

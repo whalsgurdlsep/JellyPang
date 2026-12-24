@@ -1,0 +1,180 @@
+diff --git a/tests/RoomServerTest.cpp b/tests/RoomServerTest.cpp
+--- a/tests/RoomServerTest.cpp
++++ b/tests/RoomServerTest.cpp
+@@ -322,5 +322,5 @@
+
+     // Takes messages up to and including the first one of this type.
+-    Json Next(const std::string& type)
++    Json Next(const std::string& type, const std::string& alternative = {})
+     {
+         Json result;
+@@ -330,5 +330,5 @@
+                 result = std::move(messages.front());
+                 messages.erase(messages.begin());
+-                if (result.at("type") == type) {
++                if (result.at("type") == type || (!alternative.empty() && result.at("type") == alternative)) {
+                     return true;
+                 }
+@@ -437,4 +437,149 @@
+     const std::string address;
+ };
++
++// Wire tests for the proposed host policies. Only Internal is implemented by 7408119.
++enum class ProbePolicy { Internal, WebOnly, Auto, AutoFallback };
++enum class ExpectedHost { Server, App, Web, Hold };
++
++ServerSettings PolicySettings(ProbePolicy policy)
++{
++    auto settings = Settings();
++    settings.matchSeconds = 1;
++    // Map policy to the server settings here when implementing steps 9 and 10.
++    (void)policy;
++    return settings;
++}
++
++void CheckHostPolicy(const ContentSource& content, ProbePolicy policy, const std::string& label,
++    const Json& first, const Json& second, ExpectedHost expected, bool firstHosts = false)
++{
++    RoomServer server(content, PolicySettings(policy));
++    Raw a(server.Port()), b(server.Port());
++    const auto join = [](Raw& peer, const std::string& name, const Json& claims) {
++        Json request{{"type", "join"}, {"room", "server-1"}, {"nickname", name}, {"clientType", "game"},
++            {"hostProtocol", 1}, {"mapVersion", "stage9"}};
++        request.update(claims);
++        peer.Send(request);
++        return peer.Next("welcome").at("playerId").get<std::string>();
++    };
++    const auto firstId = join(a, "First", first);
++    const auto secondId = join(b, "Second", second);
++    Check(firstId != secondId, "Duplicate participant");
++    for (auto* peer : {&a, &b}) {
++        peer->Send({{"type", "ready_vote"}, {"ready", true}});
++    }
++    for (auto* peer : {&a, &b}) {
++        peer->Phase("voting");
++        peer->Send({{"type", "vote_mode"}, {"modeId", "classic"}});
++    }
++    const auto decision = a.Next("host_assigned", "match_aborted");
++    const auto other = b.Next("host_assigned", "match_aborted");
++    const auto sameMatch = [&](const Json& message) {
++        return message.at("matchId") == decision.at("matchId") &&
++            message.at("hostGeneration") == decision.at("hostGeneration");
++    };
++    std::cout << label << " -> " << decision.at("type").get<std::string>() << " "
++              << decision.value("hostId", "") << decision.value("reason", "") << std::endl;
++    Check(sameMatch(other) && decision.at("type") == other.at("type"), "Different host decisions");
++    if (expected == ExpectedHost::Hold) {
++        Check(decision.at("type") == "match_aborted" && decision.at("reason") == "no_eligible_host" &&
++            other.at("reason") == decision.at("reason"), "Expected a hold without an assignment");
++        a.Phase("waiting");
++        b.Phase("waiting");
++        return;
++    }
++    const auto serverHosts = expected == ExpectedHost::Server;
++    const std::string hostId = serverHosts ? "server" : (firstHosts ? firstId : secondId);
++    Check(decision.at("type") == "host_assigned" && decision.at("hostId") == hostId &&
++        other.at("hostId") == hostId, "Expected host " + hostId + " for " + label);
++    if (!serverHosts) {
++        const auto kind = expected == ExpectedHost::Web ? "web_wasm" : "app";
++        Check(decision.at("hostKind") == kind && other.at("hostKind") == kind, "Wrong host kind");
++    }
++    Check(decision.at("players") == other.at("players") && decision.at("config") == other.at("config"),
++        "Different rosters or configs");
++    const auto& guestId = firstHosts ? secondId : firstId;
++    for (auto* peer : {&a, &b}) {
++        const auto route = peer->Next("route_commit");
++        const auto& target = serverHosts ? (peer == &a ? firstId : secondId) : guestId;
++        Check(sameMatch(route) && route.at("route") == "Relay" && route.at("routeVersion") == 1 &&
++            route.at("playerId") == target, "Incorrect relay route");
++    }
++    if (serverHosts) {
++        // Stop the baseline here. RoomServer.assignment already checks a full internal match.
++        a.Send(ForMatch(decision, "world_failed"));
++        for (auto* peer : {&a, &b}) {
++            Check(sameMatch(peer->Next("match_aborted")), "Wrong loading cancellation");
++            peer->Phase("waiting");
++        }
++        return;
++    }
++    auto& host = firstHosts ? a : b;
++    auto& guest = firstHosts ? b : a;
++    if (expected == ExpectedHost::App) {
++        auto endpoint = ForMatch(decision, "host_endpoint");
++        endpoint["available"] = false;
++        host.Send(endpoint);
++    }
++    auto ready = ForMatch(decision, "world_ready");
++    ready.update({{"mapVersion", "stage9"}, {"rulesVersion", "classic-1"},
++        {"assetsReady", true}, {"routesReady", true}});
++    host.Send(ready);
++    guest.Send(ready);
++    const auto start = host.Next("match_start");
++    const auto guestStart = guest.Next("match_start");
++    Check(sameMatch(start) && sameMatch(guestStart) && start.at("startAtMs") == guestStart.at("startAtMs"),
++        "Inconsistent start");
++    guest.Phase("playing");
++    auto input = ForMatch(decision, "player_input");
++    input.update({{"version", 1}, {"routeVersion", 1}, {"senderId", hostId}, {"sequence", 1},
++        {"moveX", 1}, {"moveY", 0}, {"jumpPressed", true}, {"jumpId", 1}});
++    guest.Send(input);
++    const auto received = host.Next("player_input");
++    Check(sameMatch(received) && received.at("senderId") == guestId && received.at("routeVersion") == 1 &&
++        received.at("sequence") == 1 && received.at("jumpId") == 1, "Wrong input origin or sequence");
++    host.Send(ForMatch(decision, "app_background"));
++    for (auto* peer : {&a, &b}) {
++        Check(sameMatch(peer->Next("match_aborted")), "Wrong cancellation on background");
++        peer->Phase("waiting");
++    }
++}
++
++void HostPolicies(const ContentSource& content, ProbePolicy policy)
++{
++    const Json web{{"platform", "web"}, {"canHost", false}, {"canHostWasm", false}, {"supportsServerHost", true}};
++    auto wasm = web;
++    wasm.update({{"canHostWasm", true}, {"wasmApiVersion", 1}});
++    auto wrongApi = wasm;
++    wrongApi["wasmApiVersion"] = 2;
++    const Json windows{{"platform", "windows"}, {"canHost", true}};
++    const Json android{{"platform", "android"}, {"canHost", true}};
++    const Json unavailable{{"platform", "android"}, {"canHost", false}};
++    const Json unknown{{"canHost", true}};
++    const auto run = [&](const std::string& label, const Json& a, const Json& b, ExpectedHost expected,
++                         bool firstHosts = false) {
++        CheckHostPolicy(content, policy, label, a, b,
++            policy == ProbePolicy::Internal ? ExpectedHost::Server : expected, firstHosts);
++    };
++    if (policy == ProbePolicy::AutoFallback) {
++        run("fallback-incompatible", unavailable, wasm, ExpectedHost::Hold);
++        run("fallback-compatible", web, web, ExpectedHost::Server);
++        run("fallback-has-candidate", web, wasm, ExpectedHost::Web);
++        return;
++    }
++    run("web-wasm", web, wasm, ExpectedHost::Web);
++    run("wasm-wasm", wasm, wasm, ExpectedHost::Web, true);
++    run("web-wrong-api", web, wrongApi, ExpectedHost::Hold);
++    run("web-web", web, web, ExpectedHost::Hold);
++    if (policy == ProbePolicy::WebOnly) {
++        return;
++    }
++    run("wasm-windows", wasm, windows, ExpectedHost::App);
++    run("android-wasm", android, wasm, ExpectedHost::App, true);
++    run("android-windows", android, windows, ExpectedHost::App, true);
++    run("unavailable-windows", unavailable, windows, ExpectedHost::App);
++    run("unavailable-wasm", unavailable, wasm, ExpectedHost::Hold);
++    run("unknown-wasm", unknown, wasm, ExpectedHost::Hold);
++}
+
+ // Four rooms play the four modes at the same time, with two apps in each.
+@@ -972,4 +1117,12 @@
+         } else if (part == "results") {
+             NextMatchFromResults(content, play);
++        } else if (part == "candidates") {
++            HostPolicies(content, ProbePolicy::Internal);
++        } else if (part == "webhost") {
++            HostPolicies(content, ProbePolicy::WebOnly);
++        } else if (part == "autohost") {
++            HostPolicies(content, ProbePolicy::Auto);
++        } else if (part == "fallback") {
++            HostPolicies(content, ProbePolicy::AutoFallback);
+         } else if (part == "messages") {
+             Refusals(content);

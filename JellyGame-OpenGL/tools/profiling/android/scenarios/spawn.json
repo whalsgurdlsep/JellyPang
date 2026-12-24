@@ -1,0 +1,12 @@
+{
+    "pkg": "com.jellygame.stage7.profile",
+    "engine": "cpp",
+    "build": "Profiling",
+    "api": "vulkan",
+    "scenario": "spawn",
+    "seconds": 60,
+    "profiler": "off",
+    "unplugged": true,
+    "apk": "build/profiling/options-20261214/app/outputs/apk/profiling/app-profiling.apk",
+    "content": ["play.json", "map-assets.json", "presentation.json"]
+}

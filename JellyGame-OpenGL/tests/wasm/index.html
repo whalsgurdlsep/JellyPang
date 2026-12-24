@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JellyGame · WASM 코어 검증</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.6 system-ui, sans-serif; background: #101923; color: #eaf1ff }
+body { margin: 7vh auto; padding: 0 5vw; max-width: 980px; word-break: keep-all }
+header, section { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; justify-content: space-between }
+h1 { margin: .3rem 0; font-size: clamp(1.6rem, 4vw, 2.45rem); letter-spacing: -.03em }
+h2 { font-size: 1.05rem; margin-top: 2.5rem }
+small, th, p { color: #b1c2d7 }
+small { letter-spacing: .08em; font-weight: 650 }
+a, strong { color: #7fe4c0 }
+section { margin-top: 2rem; padding: 1rem 1.3rem; background: #1c2a39; border-radius: .6rem }
+progress { accent-color: #78dcbc; height: .7rem }
+div { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap }
+td, th { padding: .65rem .6rem; border-bottom: 1px solid #304357; text-align: right }
+td:first-child, th:first-child { text-align: left }
+pre { overflow: auto; padding: 1rem; background: #172432 }
+</style>
+<header><small>JELLYGAME / WASM 09</small><a href="./">다시 실행</a></header>
+<h1>공통 코어 재생 검증</h1>
+<p>브라우저 워커에서 전체 맵을 불러오고, 같은 입력으로 월드를 다시 만들어 결과를 비교합니다.</p>
+<section><strong id="status" role="status">모듈과 콘텐츠를 불러오는 중</strong><progress max="11" value="0"></progress></section>
+<main hidden>
+<h2>경기별 측정</h2>
+<div><table>
+<thead><tr><th>재생 기록</th><th>틱</th><th>이벤트</th><th>초기화 (ms)</th><th>틱 평균 (ms)</th><th>할당량 (MiB)</th></tr></thead>
+<tbody></tbody>
+</table></div>
+<p>틱 평균은 고정 갱신에 사용한 시간입니다. 입력 전송과 상태 읽기는 틱 시간에서 제외했습니다. 할당량은 초기화 직후 WASM 모듈에서 사용 중인 힙 크기입니다.</p>
+<h2>4인 클래식 호스트 읽기</h2>
+<p id="reads"></p>
+<p>같은 입력으로 두 월드를 진행해 전송할 상태와 매 틱의 이벤트를 비교합니다. 시간은 WASM 호출과 JSON 변환을 포함한 누적 읽기 시간입니다. <a href="?host-reads">150초 경기로 비교하기</a></p>
+<h2>수명과 메모리</h2><p id="memory"></p>
+<details><summary>전체 측정 기록</summary><pre></pre></details>
+</main>
+<script type="module">
+const status = document.querySelector('#status');
+const bar = document.querySelector('progress');
+const labels = { recovery: '누락·손상된 파일과 재시도', single: '한 명 재생', classic: '클래식',
+    host: '호스트 입력 만료·퇴장·재경기',
+    splitRead: '네 모드의 4인 호스트 상태·이벤트 대조',
+    eat_battle: '먹기 대전', survival: '생존', color_paint: '색채우기', growth: '메모리 확장과 월드 분리' };
+const longHostReplay = new URLSearchParams(location.search).has('host-reads');
+const worker = new Worker('./BrowserWorker.mjs' + (longHostReplay ? '?host-reads' : ''), { type: 'module' });
+function finish(data) {
+    worker.terminate();
+    if (data.error) {
+        status.textContent = data.error;
+        status.style.color = '#ff9690';
+    } else {
+        const { runs, files, moduleMs, assetsMs, growth, final } = data.report;
+        const mib = bytes => (bytes / 1048576).toFixed(2);
+        status.textContent = '통과 · ' + files + '개 파일 · 월드 재생성 일치';
+        bar.value = bar.max;
+        for (const [index, run] of runs.entries()) {
+            const row = document.querySelector('tbody').insertRow();
+            const name = index < 2 ? '한 명 재생 ' + (index + 1) : labels[run.mode];
+            for (const value of [name, run.ticks, run.events, run.initMs.toFixed(1),
+                (run.stepMs / run.ticks).toFixed(3), mib(run.liveBytes)]) row.insertCell().textContent = value;
+        }
+        const reads = data.report.splitRead.find(run => run.mode === 'classic');
+        document.querySelector('#reads').textContent = reads.ticks + '틱 · 이벤트 ' + reads.events +
+            '개 일치 · 매 틱 전체 상태 ' + reads.frames + '회 (' + reads.frameMs.toFixed(1) +
+            'ms) · 분리 읽기 전체 상태 ' + reads.snapshots + '회 (' + reads.splitMs.toFixed(1) + 'ms)';
+        document.querySelector('#memory').textContent = '모듈 준비 ' + moduleMs.toFixed(1) +
+            'ms · 콘텐츠 로드 ' + assetsMs.toFixed(1) + 'ms. 월드 ' + growth.worlds +
+            '개를 동시에 생성할 때 선형 메모리가 ' + mib(growth.before) + 'MiB에서 ' + mib(growth.after) +
+            'MiB로 늘어났습니다. 월드를 모두 해제한 뒤 할당량은 ' + final.allocatedBytes + '바이트입니다.';
+        document.querySelector('pre').textContent = JSON.stringify(data.report, null, 2);
+        document.querySelector('main').hidden = false;
+    }
+    if (new URLSearchParams(location.search).has('test')) fetch('/report', {method: 'POST', body: JSON.stringify(data)});
+}
+worker.onmessage = ({ data }) => {
+    if (data.phase) {
+        status.textContent = labels[data.phase] + (data.index ? ' ' + data.index : '') + ' 검증 중';
+        bar.value++;
+    } else finish(data);
+};
+worker.onerror = event => finish({error: event.message || '워커 실행 실패'});
+</script>
+</html>

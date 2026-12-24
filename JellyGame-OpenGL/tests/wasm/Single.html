@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline WASM worker lifecycle</title>
+<script type="module">
+import { SingleClient } from './SingleClient.mjs';
+
+const report = [];
+function check(condition, message) {
+    if (!condition) throw new Error(message);
+}
+
+async function run() {
+    let current, receive, rejectFrame, callbacks = 0;
+    const client = new SingleClient(frame => {
+        current = frame;
+        ++callbacks;
+        receive?.(frame);
+    }, error => rejectFrame(error));
+    const step = (dt, input) => new Promise((resolve, reject) => {
+        receive = resolve;
+        rejectFrame = reject;
+        client.advance(dt, input);
+    });
+    try {
+        const aborted = client.start(1);
+        client.stop();
+        check(!await aborted, 'Cancelled start');
+        for (let round = 0; round < 3; ++round) {
+            callbacks = 0;
+            check(await client.start(47), 'Start');
+            const { snapshot, fixedSeconds, memory } = current;
+            check(snapshot.tick === 0 && snapshot.players[0].score === 0, 'Stale world');
+            let jumps = 0, absorptions = 0, results = 0;
+            let lastId = current.events.at(-1).eventId;
+            const visit = frame => {
+                for (const event of frame.events) {
+                    check(event.eventId === ++lastId, 'Repeated or skipped event');
+                    if (event.kind === 'Jump') jumps++;
+                    if (event.kind === 'JellyAbsorbed') absorptions++;
+                    if (event.kind === 'FailureResult') results++;
+                }
+            };
+            for (let i = 0; i < 11; ++i) visit(await step(100));
+            check(current.snapshot.tick === 55, 'Catch-up limit');
+            visit(await step(fixedSeconds * 4));
+            client.advance(fixedSeconds / 2, { jump: true });
+            visit(await step(fixedSeconds / 2));
+            check(current.snapshot.tick === 60 && jumps === 1, 'Jump edge');
+            if (!round) {
+                while (!current.ended) {
+                    const tick = current.snapshot.tick;
+                    const n = Math.min(5, tick < 99 ? 99 - tick : tick < 300 ? 300 - tick : 5);
+                    visit(await step(n * fixedSeconds, { x: +(tick >= 99 && tick < 300) }));
+                }
+                check(current.snapshot.tick === 7577 && results === 1 && absorptions === 2, 'Offline result');
+            } else {
+                client.advance(fixedSeconds / 2, { jump: true });
+                client.pause();
+                const before = current.snapshot.players[0].remaining;
+                visit(await step(fixedSeconds, { help: true }));
+                check(current.snapshot.players[0].remaining === before && callbacks === 15, 'Pause or callback leak');
+            }
+            report.push({ jumps, absorptions, results, callbacks, memory });
+            check(memory.linearBytes === report[0].memory.linearBytes, 'Worker memory increased');
+            const count = callbacks;
+            client.advance(1, { x: 1, jump: true });
+            client.stop();
+            client.advance(1);
+            await new Promise(resolve => setTimeout(resolve, 35));
+            check(callbacks === count, 'Callback after stop');
+        }
+        return { report };
+    } finally {
+        client.stop();
+    }
+}
+const result = await run().catch(error => ({ error: String(error), stack: error.stack }));
+await fetch('/report', { method: 'POST', body: JSON.stringify(result) });
+</script>

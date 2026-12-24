@@ -1,0 +1,106 @@
+{
+  "config": {
+    "version": 1,
+    "type": "match_config",
+    "matchId": "dedicated-1",
+    "mapVersion": "stage9",
+    "rulesVersion": "classic-1",
+    "mode": "classic",
+    "seed": 47,
+    "targetType": 0,
+    "targetLevel": 4,
+    "limitSeconds": 1,
+    "fixedSeconds": 0.019999992102384567
+  },
+  "participants": [
+    {
+      "id": "p1",
+      "name": "Blue"
+    },
+    {
+      "id": "p2",
+      "name": "Red"
+    }
+  ],
+  "inputs": [
+    {
+      "version": 1,
+      "type": "player_input",
+      "matchId": "dedicated-1",
+      "senderId": "p1",
+      "sequence": 1,
+      "moveX": 1,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "type": "player_input",
+      "matchId": "dedicated-1",
+      "senderId": "p2",
+      "sequence": 1,
+      "moveX": 0,
+      "moveY": -1,
+      "jumpPressed": false,
+      "jumpId": 0
+    },
+    {
+      "version": 1,
+      "type": "player_input",
+      "matchId": "dedicated-1",
+      "senderId": "p1",
+      "sequence": 2,
+      "moveX": 0,
+      "moveY": 1,
+      "jumpPressed": false,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "type": "player_input",
+      "matchId": "dedicated-1",
+      "senderId": "p2",
+      "sequence": 2,
+      "moveX": 0,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "type": "player_input",
+      "matchId": "dedicated-1",
+      "senderId": "p1",
+      "sequence": 3,
+      "moveX": 0,
+      "moveY": 0,
+      "jumpPressed": false,
+      "jumpId": 1
+    }
+  ],
+  "steps": [
+    {
+      "tick": 1,
+      "inputIndices": [
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "tick": 8,
+      "inputIndices": [
+        2,
+        3,
+        1
+      ]
+    },
+    {
+      "tick": 20,
+      "inputIndices": [
+        4
+      ]
+    }
+  ]
+}

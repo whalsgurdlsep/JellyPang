@@ -1,0 +1,171 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application' version '9.5.0'
+}
+
+def repoDir = rootProject.file('../..')
+def dependenciesDir = new File(repoDir, 'build/stage7')
+def contentDir = providers.gradleProperty('stage7Content').map { rootProject.file(it) }
+    .getOrElse(new File(repoDir, 'build/stage6-20261203/release-package/content'))
+def ndkRelease = providers.gradleProperty('stage7Ndk').getOrElse('30.0.16248370')
+def cmakeRelease = providers.gradleProperty('stage7CMake').getOrElse('4.1.2')
+def nativeBuildDir = providers.gradleProperty('stage7NativeBuildDir')
+def s8VulkanTrial = providers.gradleProperty('stage7S8VulkanTrial').map { it.toBoolean() }.getOrElse(false)
+def nativeAbis = providers.gradleProperty('stage7Abis')
+    .getOrElse(s8VulkanTrial ? 'arm64-v8a' : 'x86_64,arm64-v8a').split(',')
+if (nativeBuildDir.present) {
+    layout.buildDirectory.set(new File(rootProject.file(nativeBuildDir.get()), 'app'))
+}
+def generatedAssets = layout.buildDirectory.dir('generated/stage7Assets')
+def generatedLibraries = layout.buildDirectory.dir('generated/stage7NativeLibraries')
+def sdlArchive = new File(dependenciesDir, 'SDL3-3.4.22.aar')
+
+android {
+    namespace 'com.jellygame.stage7'
+    compileSdk 36
+    ndkVersion ndkRelease
+
+    defaultConfig {
+        applicationId s8VulkanTrial ? 'com.jellygame.stage7.s8trial' : 'com.jellygame.stage7'
+        minSdk s8VulkanTrial ? 28 : 29
+        manifestPlaceholders = [vulkanVersion: s8VulkanTrial ? '0x00400000' : '0x00401000']
+        targetSdk 36
+        versionCode 1
+        versionName '0.1'
+
+        ndk {
+            abiFilters.addAll(nativeAbis.toList())
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DSTAGE7_DEPENDENCIES=${dependenciesDir.canonicalPath}"
+                arguments "-DJELLYGAME_S8_VULKAN_TRIAL=${s8VulkanTrial ? 'ON' : 'OFF'}"
+            }
+        }
+    }
+
+    buildFeatures {
+        prefab true
+    }
+
+    buildTypes {
+        profiling {
+            initWith release
+            applicationIdSuffix '.profile'
+            debuggable true
+            signingConfig signingConfigs.debug
+            externalNativeBuild {
+                cmake {
+                    arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DJELLYGAME_PROFILE_BUILD=ON'
+                }
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version cmakeRelease
+            if (nativeBuildDir.present) {
+                buildStagingDirectory new File(rootProject.file(nativeBuildDir.get()), 'cmake')
+            }
+        }
+    }
+    sourceSets.main.assets.srcDir(generatedAssets.get().asFile)
+    sourceSets.main.jniLibs.srcDir(generatedLibraries.get().asFile)
+}
+
+dependencies {
+    implementation files(sdlArchive)
+}
+
+tasks.register('prepareStage7NativeLibraries', Sync) {
+    // The SDL AAR exposes its .so via Prefab. SDLActivity also loads it by name at startup.
+    from(zipTree(sdlArchive)) {
+        include nativeAbis.collect { "prefab/modules/SDL3-shared/libs/android.${it}/libSDL3.so" }
+        includeEmptyDirs = false
+        eachFile { library ->
+            def abi = library.relativePath.segments[4].substring('android.'.length())
+            library.path = "${abi}/libSDL3.so"
+        }
+    }
+    into(generatedLibraries)
+    doLast {
+        nativeAbis.each { abi ->
+            if (!generatedLibraries.get().file("${abi}/libSDL3.so").asFile.isFile()) {
+                throw new GradleException("SDL3 shared library is missing for ${abi}")
+            }
+        }
+    }
+}
+
+def glslc = androidComponents.sdkComponents.ndkDirectory.map { ndkDir ->
+    def host = System.getProperty('os.name').startsWith('Windows') ? 'windows-x86_64' : 'linux-x86_64'
+    def extension = host.startsWith('windows') ? '.exe' : ''
+    ndkDir.file("shader-tools/${host}/glslc${extension}").asFile
+}
+
+tasks.register('prepareStage7Assets') {
+    def shaderDir = file('src/main/shaders')
+    def shaderFiles = fileTree(shaderDir) { include '*.vert', '*.frag' }
+    def sharedShaderDir = new File(repoDir, 'src')
+    inputs.files(shaderFiles)
+    inputs.files(new File(sharedShaderDir, 'Survival.glsl'), new File(sharedShaderDir, 'Paint.glsl'))
+    inputs.file(glslc)
+    inputs.property('s8VulkanTrial', s8VulkanTrial)
+    inputs.dir(contentDir)
+    outputs.dir(generatedAssets)
+
+    doLast {
+        def readJson = { String name ->
+            new JsonSlurper().parse(new File(contentDir, name), 'UTF-8')
+        }
+        def scene = readJson('play.json')
+        def presentation = readJson('presentation.json')
+        if (!scene.wholeMap || !scene.visual || !presentation.layers || !presentation.clips) {
+            throw new GradleException('Windows export must contain the full map, visual assets, UI layers and audio clips')
+        }
+        def requiredPaths = new LinkedHashSet<String>(['play.json', 'presentation.json', 'map-assets.json'])
+        def includeRuntimePaths
+        includeRuntimePaths = { node ->
+            if (node instanceof Map) {
+                node.values().each(includeRuntimePaths)
+            } else if (node instanceof List) {
+                node.each(includeRuntimePaths)
+            } else if (node instanceof String && node ==~ /(?:data|play|visual|ui|source)\/.*\.(?:jgm|png|mp3|wav|rgba32f)/) {
+                requiredPaths.add(node)
+            }
+        }
+        [scene, presentation].each(includeRuntimePaths)
+        def outputDir = generatedAssets.get().asFile
+        project.sync {
+            from(contentDir) {
+                include requiredPaths
+                include 'data/**', 'play/**', 'visual/**', 'ui/**', 'source/**/*.png', 'source/**/*.wav', 'source/**/*.mp3'
+            }
+            into(outputDir)
+        }
+        requiredPaths.each { name ->
+            if (!new File(outputDir, name).isFile()) {
+                throw new GradleException("Missing exported asset: ${name}")
+            }
+        }
+        def shaderOutput = new File(outputDir, 'shaders')
+        shaderOutput.mkdirs()
+        shaderFiles.each { source ->
+            def command = [glslc.get().absolutePath, '-I', sharedShaderDir.absolutePath, source.absolutePath, '-o',
+                new File(shaderOutput, "${source.name}.spv").absolutePath]
+            if (s8VulkanTrial) {
+                command.add('--target-env=vulkan1.0')
+            }
+            def process = new ProcessBuilder(command).inheritIO().start()
+            if (process.waitFor() != 0) {
+                throw new GradleException("glslc failed for ${source.name}")
+            }
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn 'prepareStage7Assets', 'prepareStage7NativeLibraries' }
+

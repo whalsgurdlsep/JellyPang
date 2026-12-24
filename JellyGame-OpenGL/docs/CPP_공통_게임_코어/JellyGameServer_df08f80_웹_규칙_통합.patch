@@ -1,0 +1,1840 @@
+diff --git a/src/ColorPaintArena.cpp b/src/ColorPaintArena.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/ColorPaintArena.cpp
+@@ -0,0 +1,181 @@
++#include "ColorPaintArena.h"
++
++#include "GameRandom.h"
++#include "UnitySpace.h"
++
++#include <algorithm>
++#include <cmath>
++
++namespace JellyCore {
++namespace {
++int Cell(double coordinate)
++{
++    return static_cast<int>(std::floor(coordinate / 8.0));
++}
++
++glm::dvec2 Xz(glm::dvec3 point)
++{
++    return {point.x, point.z};
++}
++
++float Rounded(double value)
++{
++    return static_cast<float>(std::floor(value * 100.0 + 0.5) / 100.0);
++}
++
++glm::dvec3 Position(const Json& source)
++{
++    return UnitySpace::ConvertVector(StageAsset::Vec3(source));
++}
++
++bool SpawnHeight(double y, double plazaTop)
++{
++    return (y >= -31.5 && y <= -27.0) || (y >= -9.5 && y <= plazaTop);
++}
++}
++
++ColorPaintArena::ColorPaintArena(const Json& scene, std::uint32_t seed) : random(seed)
++{
++    const auto& nav = scene.at("map").at("navigation");
++    std::vector<glm::dvec3> vertices;
++    for (const auto& vertex : nav.at("vertices")) {
++        vertices.push_back(Position(vertex));
++    }
++    const auto& indices = nav.at("indices");
++    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
++        const auto& a = vertices.at(indices.at(i).get<std::size_t>());
++        const auto& b = vertices.at(indices.at(i + 1).get<std::size_t>());
++        const auto& c = vertices.at(indices.at(i + 2).get<std::size_t>());
++        const auto low = glm::min(a, glm::min(b, c));
++        const auto high = glm::max(a, glm::max(b, c));
++        for (int x = Cell(low.x); x <= Cell(high.x); ++x) {
++            for (int z = Cell(low.z); z <= Cell(high.z); ++z) {
++                cells[{x, z}].push_back(triangles.size());
++            }
++        }
++        triangles.push_back({a, b, c});
++    }
++
++    std::vector<glm::dvec3> spawns;
++    for (const auto& source : scene.at("jellies")) {
++        auto point = Position(source.at("position"));
++        if (SpawnHeight(point.y, -5.0)) {
++            if (const auto y = Height(Xz(point), point.y - 1.35, 3.5)) {
++                point.y = *y;
++                spawns.push_back(point);
++            }
++        }
++    }
++    const auto stride = std::max<std::size_t>(1, triangles.size() / 260);
++    for (std::size_t i = 0; spawns.size() < 44 && i < triangles.size(); i += stride) {
++        const auto& triangle = triangles[i];
++        const auto center = (triangle.a + triangle.b + triangle.c) / 3.0;
++        if (SpawnHeight(center.y, -5.5) && std::none_of(spawns.begin(), spawns.end(), [&](const auto& point) {
++            return glm::distance(Xz(point), Xz(center)) < 9.0;
++        })) {
++            spawns.push_back(center);
++        }
++    }
++    if (spawns.empty()) {
++        for (int x = -3; x <= 3; ++x) {
++            for (int z = -3; z <= 3; ++z) {
++                spawns.emplace_back(-104.8 + x * 8, -18.4, -52.7 + z * 8);
++            }
++        }
++    }
++    for (std::size_t i = 0; i < spawns.size(); ++i) {
++        const auto& point = spawns[i];
++        auto& jelly = jellies.emplace_back();
++        jelly.id = "pj-" + std::to_string(i + 1);
++        jelly.position = {Rounded(point.x), Rounded(point.y), Rounded(point.z)};
++        jelly.visualTemplate = 0;
++        jelly.aiEnabled = i % 2 == 0 || i % 5 == 1;
++        const auto home = Xz(point);
++        const auto target = jelly.aiEnabled ? Target(point, home) : home;
++        walkers.push_back({home, target, 3.4 + GameRandom::Unit(random) * 2.2, 200 + GameRandom::Below(random, 1200)});
++    }
++}
++
++std::optional<double> ColorPaintArena::Height(glm::dvec2 point, double reference, double tolerance) const
++{
++    const auto cell = cells.find({Cell(point.x), Cell(point.y)});
++    if (cell == cells.end()) {
++        return {};
++    }
++    std::optional<double> height;
++    for (const auto index : cell->second) {
++        const auto& t = triangles[index];
++        const auto b = Xz(t.b - t.a), c = Xz(t.c - t.a), p = point - Xz(t.a);
++        const auto determinant = b.x * c.y - b.y * c.x;
++        if (determinant * determinant < 1e-6) {
++            continue;
++        }
++        const double u = (p.x * c.y - p.y * c.x) / determinant;
++        const double v = (b.x * p.y - b.y * p.x) / determinant;
++        if (u >= -0.01 && v >= -0.01 && u + v <= 1.01) {
++            const double y = t.a.y + u * (t.b.y - t.a.y) + v * (t.c.y - t.a.y);
++            const double distance = std::abs(y - reference);
++            if (distance <= tolerance && (!height || distance < std::abs(*height - reference))) {
++                height = y;
++            }
++        }
++    }
++    return height;
++}
++
++glm::dvec2 ColorPaintArena::Target(glm::dvec3 position, glm::dvec2 home)
++{
++    const auto current = Xz(position);
++    const bool returning = glm::distance(current, home) > 22.0;
++    for (int attempt = 0; attempt < 16; ++attempt) {
++        const double angle = GameRandom::Unit(random) * glm::two_pi<double>();
++        const double radius = returning ? 3.0 + 8.0 * GameRandom::Unit(random) : 4.5 + 11.0 * GameRandom::Unit(random);
++        const auto target = (returning ? home : current) + glm::dvec2(std::cos(angle), std::sin(angle)) * radius;
++        if (Height(target, position.y, 4.0)) {
++            return target;
++        }
++    }
++    return home;
++}
++
++bool ColorPaintArena::Advance(Counter elapsedMs)
++{
++    const bool changed = elapsedMs >= nextStepMs;
++    while (elapsedMs >= nextStepMs) {
++        Step(nextStepMs);
++        nextStepMs += 50;
++    }
++    return changed;
++}
++
++void ColorPaintArena::Step(Counter nowMs)
++{
++    for (std::size_t i = 0; i < jellies.size(); ++i) {
++        auto& jelly = jellies[i];
++        auto& walker = walkers[i];
++        jelly.walking = false;
++        if (!jelly.aiEnabled || nowMs < walker.waitUntilMs) {
++            continue;
++        }
++        const auto position = Xz(jelly.position);
++        const auto distance = glm::distance(position, walker.target);
++        if (distance < 0.75) {
++            walker.waitUntilMs = nowMs + 600 + GameRandom::Below(random, 1200);
++            walker.target = Target(jelly.position, walker.home);
++            continue;
++        }
++        const auto direction = (walker.target - position) / distance;
++        const auto next = position + direction * std::min(distance, walker.speed * 0.05);
++        const auto height = Height(next, jelly.position.y, 1.6);
++        if (!height || !Height(next + direction * 0.7, *height, 1.8)) {
++            walker.waitUntilMs = nowMs + 150 + GameRandom::Below(random, 300);
++            walker.target = Target(jelly.position, walker.home);
++            continue;
++        }
++        jelly.position = {Rounded(next.x), Rounded(*height), Rounded(next.y)};
++        jelly.rotation = glm::quatLookAtRH(glm::vec3(direction.x, 0, direction.y), glm::vec3(0, 1, 0));
++        jelly.walking = true;
++        jelly.walkTime += 0.05f;
++    }
++}
++}
+diff --git a/src/ColorPaintArena.h b/src/ColorPaintArena.h
+new file mode 100644
+--- /dev/null
++++ b/src/ColorPaintArena.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include "CoreProtocol.h"
++#include "JellyAbsorption.h"
++
++#include <random>
++
++namespace JellyCore {
++// Paint jellies follow the web host's triangle height probes, independent of the
++// authored roaming agents and absorption colliders used by the other modes.
++class ColorPaintArena {
++public:
++    ColorPaintArena(const Json& scene, std::uint32_t seed);
++    bool Advance(Counter elapsedMs);
++    const std::vector<StageTwo::Jelly>& Jellies() const { return jellies; }
++
++private:
++    struct Triangle {
++        glm::dvec3 a, b, c;
++    };
++    struct Walker {
++        glm::dvec2 home, target;
++        double speed;
++        Counter waitUntilMs;
++    };
++
++    std::optional<double> Height(glm::dvec2 point, double reference, double tolerance) const;
++    glm::dvec2 Target(glm::dvec3 position, glm::dvec2 home);
++    void Step(Counter nowMs);
++
++    std::mt19937 random;
++    std::vector<Triangle> triangles;
++    std::map<std::pair<int, int>, std::vector<std::size_t>> cells;
++    std::vector<StageTwo::Jelly> jellies;
++    std::vector<Walker> walkers;
++    Counter nextStepMs = 50;
++};
++}
+diff --git a/src/CoreProtocol.h b/src/CoreProtocol.h
+--- a/src/CoreProtocol.h
++++ b/src/CoreProtocol.h
+@@ -37,6 +37,8 @@
+     Counter respawnAtMs = 0, shieldUntilMs = 0;
+     bool alive = true;
+     bool scaleBlending = false, steppingMilk = false, goalReached = false;
++    // Derived from the snapshot array, so a guest can break ties after separating its local player.
++    std::size_t rosterIndex = 0;
+ };
+ 
+ struct JellyState {
+diff --git a/src/CoreTarget.cmake b/src/CoreTarget.cmake
+--- a/src/CoreTarget.cmake
++++ b/src/CoreTarget.cmake
+@@ -4,7 +4,9 @@
+     "${CMAKE_CURRENT_LIST_DIR}/ModeRules.cpp"
+     "${CMAKE_CURRENT_LIST_DIR}/CoreProtocol.cpp")
+ if(TARGET Jolt::Jolt)
+-    target_sources(JellyGameCore PRIVATE "${CMAKE_CURRENT_LIST_DIR}/MultiplayerWorld.cpp")
++    target_sources(JellyGameCore PRIVATE
++        "${CMAKE_CURRENT_LIST_DIR}/MultiplayerWorld.cpp"
++        "${CMAKE_CURRENT_LIST_DIR}/ColorPaintArena.cpp")
+ endif()
+ target_link_libraries(JellyGameCore PUBLIC JellyGameWorld)
+ target_compile_features(JellyGameCore PUBLIC cxx_std_17)
+diff --git a/src/GameCore.cpp b/src/GameCore.cpp
+--- a/src/GameCore.cpp
++++ b/src/GameCore.cpp
+@@ -3,6 +3,7 @@
+ 
+ #ifdef JELLYGAME_MULTIPLAYER
+ #include "MultiplayerWorld.h"
++#include "ColorPaintArena.h"
+ #endif
+ 
+ #include <algorithm>
+@@ -82,6 +83,7 @@
+     modes.reset();
+     phase = Phase::Empty;
+     players.clear();
++    playerOrder.clear();
+     tick = nextEvent = 0;
+     events.clear();
+     result = {};
+@@ -100,12 +102,17 @@
+     if (config.mode != "classic") {
+         throw std::invalid_argument("Host modes require a Jolt build");
+     }
++#else
++    paint.reset();
++    if (config.mode == "color_paint") {
++        paint = std::make_unique<ColorPaintArena>(scene, config.seed);
++        scene["jellies"] = Json::array();
++        scene["map"]["machines"] = Json::array();
++    }
+ #endif
+     if (config.mode == "survival") {
+         scene["wholeMap"] = false;
+         scene["colliders"] = scene["world"] = scene["jellies"] = Json::array();
+-    } else if (config.mode == "color_paint") {
+-        scene["map"]["machines"] = Json::array();
+     }
+     clock.emplace(config.fixedSeconds, scene.at("maximumSeconds").get<double>());
+     lastTime.reset();
+@@ -128,6 +135,7 @@
+         return false;
+     }
+     players.emplace(id, Participant{name});
++    playerOrder.push_back(id);
+     return true;
+ }
+ 
+@@ -141,6 +149,7 @@
+     }
+     world->RemovePlayer(id);
+     players.erase(id);
++    playerOrder.erase(std::find(playerOrder.begin(), playerOrder.end(), id));
+     if (modes) {
+         modes->Leave(id);
+         if (phase == Phase::Playing && modes->Finished()) {
+@@ -160,12 +169,10 @@
+     modes = std::make_unique<ModeRules>(config, [this](const auto& id, auto kind, Counter value) {
+         Reporter(id)(kind, value);
+     });
+-    std::map<std::string, PlayerState> initial;
+-    for (const auto& [id, participant] : players) {
+-        auto& p = initial[id];
+-        p = ReadState(world->GetPlayer(id), world->GetSession(id), false);
+-        p.id = id;
+-        p.name = participant.name;
++    ModeRules::Roster initial;
++    for (const auto& id : playerOrder) {
++        auto& p = initial.emplace_back(id, ReadState(world->GetPlayer(id), world->GetSession(id), false)).second;
++        p.name = players.at(id).name;
+     }
+     modes->Start(std::move(initial));
+     world->ApplyMode(*modes, true);
+@@ -225,7 +232,13 @@
+             modes->Sync(id, ReadState(world->GetPlayer(id), world->GetSession(id), world->IsSteppingMilk(id)));
+         }
+     }
+-    modes->Resolve(world->GetPhysics().GetJellies());
++    const auto* jellies = &world->GetPhysics().GetJellies();
++#ifdef JELLYGAME_MULTIPLAYER
++    if (paint && paint->Advance(modes->ElapsedMs())) {
++        jellies = &paint->Jellies();
++    }
++#endif
++    modes->Resolve(*jellies);
+     world->ApplyMode(*modes, false);
+     if (modes->Finished()) {
+         EndMatch();
+@@ -258,7 +271,8 @@
+     snapshot.matchId = config.matchId;
+     snapshot.mode = config.mode;
+     snapshot.tick = tick;
+-    for (const auto& [id, player] : players) {
++    for (const auto& id : playerOrder) {
++        const auto& player = players.at(id);
+         auto state = modes->Player(id);
+         state.id = id;
+         state.name = player.name;
+@@ -266,7 +280,24 @@
+         state.lastJumpId = player.lastJumpId;
+         snapshot.players.push_back(std::move(state));
+     }
+-    const auto& physics = world->GetPhysics();
++    AppendWorldObjects(snapshot, world->GetPhysics(), scene);
++#ifdef JELLYGAME_MULTIPLAYER
++    if (paint) {
++        for (const auto& jelly : paint->Jellies()) {
++            snapshot.jellies.push_back({jelly.id, jelly.visualTemplate, jelly.type, jelly.position,
++                jelly.rotation, jelly.walkTime, jelly.walking});
++        }
++    }
++#endif
++    modes->WriteSnapshot(snapshot);
++    if (phase == Phase::Ended) {
++        snapshot.result = result;
++    }
++    return snapshot;
++}
++
++void AppendWorldObjects(WorldSnapshot& snapshot, const PhysicsWorld& physics, const Json& scene)
++{
+     const auto& authored = scene.at("jellies");
+     const auto& active = physics.GetJellies();
+     for (std::size_t index = 0; index < active.size(); ++index) {
+@@ -295,11 +326,6 @@
+             snapshot.rotors.emplace(id, rotor);
+         }
+     }
+-    modes->WriteSnapshot(snapshot);
+-    if (phase == Phase::Ended) {
+-        snapshot.result = result;
+-    }
+-    return snapshot;
+ }
+ 
+ std::vector<GameEvent> GameCore::ConsumeEvents()
+diff --git a/src/GameCore.h b/src/GameCore.h
+--- a/src/GameCore.h
++++ b/src/GameCore.h
+@@ -8,6 +8,7 @@
+ namespace JellyCore {
+ class ModeRules;
+ class MultiplayerWorld;
++class ColorPaintArena;
+ class LocalWorld;
+ 
+ class GameCore {
+@@ -43,6 +44,7 @@
+     };
+     StageTwo::EventSink Reporter(const std::string& id);
+     std::map<std::string, Participant> players;
++    std::vector<std::string> playerOrder;
+     std::optional<FrameClock> clock;
+     std::optional<std::chrono::steady_clock::time_point> lastTime;
+     Counter tick = 0, nextEvent = 0;
+@@ -51,6 +53,7 @@
+     Json scene;
+ #ifdef JELLYGAME_MULTIPLAYER
+     using World = MultiplayerWorld;
++    std::unique_ptr<ColorPaintArena> paint;
+ #else
+     using World = LocalWorld;
+ #endif
+@@ -59,4 +62,5 @@
+ };
+ 
+ PlayerState ReadPlayer(const StageTwo::Game& game);
++void AppendWorldObjects(WorldSnapshot& snapshot, const StageTwo::PhysicsWorld& physics, const Json& scene);
+ }
+diff --git a/src/ModeRules.cpp b/src/ModeRules.cpp
+--- a/src/ModeRules.cpp
++++ b/src/ModeRules.cpp
+@@ -22,6 +22,34 @@
+     return std::abs(d.y) <= height && d.x * d.x + d.z * d.z <= radius * radius;
+ }
+ 
++glm::vec2 Horizontal(const PlayerState& p)
++{
++    return {p.position.x, p.position.z};
++}
++
++// Minimize the relative distance at one common time on the two movement segments.
++glm::vec2 ClosestApproach(glm::vec2 previous, glm::vec2 current)
++{
++    const auto delta = current - previous;
++    const float lengthSquared = glm::dot(delta, delta);
++    if (lengthSquared <= 1e-8f) {
++        return current;
++    }
++    return previous + delta * std::clamp(-glm::dot(previous, delta) / lengthSquared, 0.0f, 1.0f);
++}
++
++bool InEatRange(const PlayerState& a, const PlayerState& b, glm::vec2 approach)
++{
++    const float radius = std::max(2.6f, (a.status.modelScale + b.status.modelScale) * 0.58f);
++    const float height = std::max(3.5f, std::max(a.status.modelScale, b.status.modelScale) * 1.15f);
++    return std::abs(a.position.y - b.position.y) <= height && glm::dot(approach, approach) <= radius * radius;
++}
++
++float RoundHundredth(float value)
++{
++    return std::floor(value * 100.0f + 0.5f) / 100.0f;
++}
++
+ std::string Fold(std::string name)
+ {
+     for (auto& c : name) {
+@@ -58,14 +86,18 @@
+     return base / (1.0f + 0.032f * (std::max(2.0f, scale) - 2.0f));
+ }
+ 
+-bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
++bool CanEatOnContact(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
+ {
+     const auto& a = attacker.status;
+     const auto& b = victim.status;
+     return attacker.alive && victim.alive && attacker.id != victim.id && victim.shieldUntilMs <= nowMs &&
+-        (a.level > b.level || a.modelScale >= b.modelScale * 1.12f) &&
+-        Near(attacker.position, victim.position, std::max(2.4f, (a.modelScale + b.modelScale) * 0.55f),
+-            std::max(3.5f, std::max(a.modelScale, b.modelScale) * 1.15f));
++        (a.level > b.level || a.modelScale >= b.modelScale * 1.12f);
++}
++
++bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs)
++{
++    return CanEatOnContact(attacker, victim, nowMs) &&
++        InEatRange(attacker, victim, Horizontal(attacker) - Horizontal(victim));
+ }
+ 
+ ModeRules::ModeRules(const MatchConfig& config, Notify notify)
+@@ -76,21 +108,33 @@
+     }
+ }
+ 
+-void ModeRules::Start(std::map<std::string, PlayerState> initial)
++void ModeRules::Start(Roster initial)
+ {
+     if (initial.empty() || initialCount != 0) {
+         throw std::logic_error("Invalid mode start");
+     }
+-    players = std::move(initial);
++    for (auto& [id, state] : initial) {
++        state.id = id;
++        state.rosterIndex = order.size();
++        if (id.empty() || !players.emplace(id, std::move(state)).second) {
++            throw std::invalid_argument("Invalid roster");
++        }
++        order.push_back(id);
++        auto& player = players.at(id);
++        if (config.mode == "eat_battle") {
++            player.shieldUntilMs = 3000;
++        }
++        ResetContact(player);
++    }
+     initialCount = players.size();
+-    spawn = players.begin()->second.position;
+-    baseSpeed = players.begin()->second.status.moveSpeed;
++    spawn = players.at(order.front()).position;
++    baseSpeed = players.at(order.front()).status.moveSpeed;
+     if (config.mode == "survival") {
+         StartSurvival();
+     } else if (config.mode == "color_paint") {
+         std::size_t index = 0;
+-        for (auto& [id, player] : players) {
+-            auto& s = player.status;
++        for (const auto& id : order) {
++            auto& s = players.at(id).status;
+             s.systemColor = s.judgedColor = s.renderedColor = palette[index++ % palette.size()];
+             s.modelScale = 2;
+             s.level = 1;
+@@ -107,6 +151,8 @@
+ void ModeRules::Leave(const std::string& id)
+ {
+     players.erase(id);
++    order.erase(std::remove(order.begin(), order.end(), id), order.end());
++    contacts.erase(id);
+     lastFall.erase(id);
+     relocations.erase(id);
+     for (auto it = owners.begin(); it != owners.end();) {
+@@ -118,15 +164,22 @@
+     }
+     if (config.mode == "survival") {
+         CheckSurvivors();
+-    } else if (config.mode == "classic" && !players.empty()) {
+-        Classic();
+-    }
++    }
++}
++
++void ModeRules::ResetContact(const PlayerState& p)
++{
++    auto& contact = contacts[p.id];
++    contact = {};
++    contact.previous = Horizontal(p);
+ }
+ 
+ void ModeRules::Relocate(PlayerState& p, glm::vec3 position)
+ {
+     p.position = relocations[p.id] = position;
+     p.motion = MoveMode::Idle;
++    // A respawn must never sweep across the map or inherit a previous knockback.
++    ResetContact(p);
+ }
+ 
+ void ModeRules::Prepare(Counter tick)
+@@ -134,7 +187,27 @@
+     // The exported fixed step is a float slightly below 20 ms. Round absolute time once.
+     now = static_cast<Counter>(std::llround(tick * config.fixedSeconds * 1000));
+     relocations.clear();
+-    if (config.mode == "survival") {
++    const bool survival = config.mode == "survival";
++    const auto dt = static_cast<float>(config.fixedSeconds);
++    for (auto& [id, contact] : contacts) {
++        auto& motion = contact.motion;
++        motion.stunned = now < contact.stunUntilMs;
++        motion.hop = std::exchange(contact.hop, 0.0f);
++        motion.offset = contact.velocity * dt;
++        if (!motion.stunned && (survival || glm::length(contact.velocity) <= 0.12f)) {
++            const auto length = glm::length(contact.separation);
++            const auto limit = survival ? std::min(0.24f, 4.8f * dt) : std::min(0.28f, 5.5f * dt);
++            motion.offset += length > limit ? contact.separation * (limit / length) : contact.separation;
++        }
++        contact.separation = {};
++        if (glm::dot(contact.velocity, contact.velocity) > 0) {
++            contact.velocity *= std::exp(-(survival ? 7.8f : 7.2f) * dt);
++            if (glm::length(contact.velocity) <= 0.12f) {
++                contact.velocity = {};
++            }
++        }
++    }
++    if (survival) {
+         AdvanceTiles();
+     } else if (config.mode == "eat_battle") {
+         for (auto& [id, p] : players) {
+@@ -165,83 +238,147 @@
+         p.goalReached = config.mode == "classic" && state.goalReached;
+         if (config.mode == "eat_battle") {
+             p.status.moveSpeed = BattleSpeed(baseSpeed, p.status.modelScale);
+-            p.status.score += 500 * p.kills;
++            // A web state report supplies the session score with a floor of 500 per kill.
++            p.status.score = std::max(p.status.score, 500 * p.kills);
+         }
+     }
+ }
+ 
+ void ModeRules::Classic()
+ {
+-    bool all = true;
+-    for (auto& [id, p] : players) {
++    for (const auto& id : order) {
++        auto& p = players.at(id);
+         if (!p.clearRank && p.status.outcome == Outcome::Success) {
+             p.clearRank = ++cleared;
+             emit(id, "PlayerCleared", p.clearRank);
+         }
+-        all &= p.clearRank != 0;
+-    }
+-    if (all) {
++    }
++    // A web room stays open until its deadline, even if everyone has cleared.
++    // Keep the single-participant replay's original success boundary.
++    if (initialCount == 1 && cleared) {
+         reason = "cleared";
+     }
+ }
+ 
+-void ModeRules::Battle()
+-{
+-    // Resolve a contested victim just once, strongest attacker then ID.
+-    std::vector<PlayerState*> order;
+-    for (auto& [id, p] : players) {
+-        order.push_back(&p);
+-    }
+-    std::stable_sort(order.begin(), order.end(), [](const auto* a, const auto* b) {
+-        return std::tie(a->status.level, a->status.modelScale) > std::tie(b->status.level, b->status.modelScale);
+-    });
+-    for (auto* attacker : order) {
+-        for (auto& [id, victim] : players) {
+-            if (!CanEat(*attacker, victim, now)) {
++void ModeRules::Eat(PlayerState& attacker, PlayerState& victim)
++{
++    ++attacker.kills;
++    attacker.status.score = std::max(attacker.status.score + 500, attacker.kills * 500);
++    ++victim.deaths;
++    victim.alive = false;
++    victim.respawnAtMs = now + 3000;
++    victim.shieldUntilMs = now + 6500;
++    victim.status.level = 1;
++    victim.status.modelScale = 2;
++    victim.status.moveSpeed = baseSpeed;
++    victim.status.systemColor = victim.status.renderedColor = victim.status.judgedColor = glm::ivec3(255);
++    victim.scaleBlending = false;
++    victim.status.absorbedSinceGrowth = 0;
++    ResetContact(victim);
++    emit(attacker.id, "Kill", attacker.kills);
++    emit(victim.id, "Eaten", victim.respawnAtMs);
++}
++
++void ModeRules::ResolveContacts()
++{
++    const bool battle = config.mode == "eat_battle";
++    const bool survival = config.mode == "survival";
++    // The web host resolves eating for the whole roster before testing any bumps.
++    if (battle) {
++        for (std::size_t i = 0; i < order.size(); ++i) {
++            auto& a = players.at(order[i]);
++            for (std::size_t j = i + 1; j < order.size() && a.alive; ++j) {
++                auto& b = players.at(order[j]);
++                const auto approach = ClosestApproach(contacts.at(a.id).previous - contacts.at(b.id).previous,
++                    Horizontal(a) - Horizontal(b));
++                if (!b.alive || !InEatRange(a, b, approach)) {
++                    continue;
++                }
++                if (CanEatOnContact(a, b, now)) {
++                    Eat(a, b);
++                } else if (CanEatOnContact(b, a, now)) {
++                    Eat(b, a);
++                }
++            }
++        }
++    }
++    for (std::size_t i = 0; i < order.size(); ++i) {
++        const auto& a = players.at(order[i]);
++        if (!Active(a.id)) {
++            continue;
++        }
++        for (std::size_t j = i + 1; j < order.size(); ++j) {
++            const auto& b = players.at(order[j]);
++            if (!Active(b.id) || (battle && (CanEatOnContact(a, b, now) || CanEatOnContact(b, a, now)))) {
+                 continue;
+             }
+-            ++attacker->kills;
+-            attacker->status.score += 500;
+-            ++victim.deaths;
+-            victim.alive = false;
+-            victim.respawnAtMs = now + 3000;
+-            victim.shieldUntilMs = now + 6500;
+-            victim.status.level = 1;
+-            victim.status.modelScale = 2;
+-            victim.status.moveSpeed = baseSpeed;
+-            victim.status.systemColor = victim.status.renderedColor = victim.status.judgedColor = glm::ivec3(255);
+-            victim.scaleBlending = false;
+-            victim.status.absorbedSinceGrowth = 0;
+-            emit(attacker->id, "Kill", attacker->kills);
+-            emit(id, "Eaten", victim.respawnAtMs);
+-        }
++            const float sa = std::max(1.5f, a.status.modelScale);
++            const float sb = std::max(1.5f, b.status.modelScale);
++            if (std::abs(a.position.y - b.position.y) > std::max({2.2f, sa, sb})) {
++                continue;
++            }
++            auto& ca = contacts.at(a.id);
++            auto& cb = contacts.at(b.id);
++            const auto delta = Horizontal(a) - Horizontal(b);
++            const auto approach = ClosestApproach(ca.previous - cb.previous, delta);
++            const float radius = std::max(1.05f, sa * 0.54f) + std::max(1.05f, sb * 0.54f);
++            if (glm::dot(approach, approach) > radius * radius) {
++                continue;
++            }
++            const float sign = a.id < b.id ? -1.0f : 1.0f;
++            const auto normal = glm::dot(delta, delta) > 1e-5f ? glm::normalize(delta) :
++                glm::dot(approach, approach) > 1e-5f ? glm::normalize(approach) : glm::vec2(sign, -sign) * 0.7071f;
++            const float ratioA = std::clamp(std::pow(sb / sa, 0.8f), 0.45f, 2.0f);
++            const float ratioB = std::clamp(std::pow(sa / sb, 0.8f), 0.45f, 2.0f);
++            // Soft separation is independent of the 1 s spawn grace and the per-pair cooldown.
++            const float overlap = std::max(0.7f, sa * 0.4f) + std::max(0.7f, sb * 0.4f) - glm::length(delta);
++            if (overlap > 0.15f) {
++                const float step = std::min(overlap * 0.35f, (survival ? 4.0f : 4.5f) * float(config.fixedSeconds));
++                ca.separation += normal * (step * ratioA);
++                cb.separation -= normal * (step * ratioB);
++            }
++            auto& last = lastBump[{a.id, b.id}];
++            if (now < 1000 || (last && now < last + 460)) {
++                continue;
++            }
++            last = now;
++            const auto bump = [&](const std::string& id, Contact& contact, glm::vec2 direction, float ratio) {
++                const auto speed = direction * ((survival ? 15.0f : 19.5f) * ratio);
++                contact.velocity = {RoundHundredth(speed.x), RoundHundredth(speed.y)};
++                contact.hop = RoundHundredth(std::clamp((survival ? 4.8f : 5.6f) * std::pow(ratio, 0.45f), 2.8f, 8.0f));
++                const auto duration = static_cast<Counter>(std::lround(std::clamp(
++                    (survival ? 200.0f : 220.0f) * std::pow(ratio, 0.55f), 120.0f, 340.0f)));
++                contact.stunUntilMs = now + duration;
++                emit(id, "PlayerBump", duration);
++            };
++            bump(a.id, ca, normal, ratioA);
++            bump(b.id, cb, -normal, ratioB);
++        }
++    }
++    for (const auto& id : order) {
++        contacts.at(id).previous = Horizontal(players.at(id));
+     }
+ }
+ 
+ void ModeRules::Paint(const std::vector<Jelly>& jellies)
+ {
+-    for (std::size_t index = 0; index < jellies.size(); ++index) {
+-        const auto& jelly = jellies[index];
+-        if (jelly.consumed) {
+-            continue;
+-        }
+-        std::optional<std::pair<float, std::string>> best;
+-        for (const auto& [id, p] : players) {
+-            if (Near(p.position, jelly.position, 3.3f, 4.5f)) {
+-                const auto d = p.position - jelly.position;
+-                const auto key = std::make_pair(glm::dot(d, d), id);
+-                if (!best || key < *best) {
+-                    best = key;
+-                }
+-            }
+-        }
+-        if (best && owners[jelly.id] != best->second) {
++    // JellyPang visits players in join order, including intermediate repaints in one pass.
++    for (const auto& id : order) {
++        auto& p = players.at(id);
++        for (std::size_t index = 0; index < jellies.size(); ++index) {
++            const auto& jelly = jellies[index];
++            if (jelly.consumed || !Near(p.position, jelly.position, 3.3f, 4.5f)) {
++                continue;
++            }
+             auto& owner = owners[jelly.id];
++            if (owner == id) {
++                continue;
++            }
+             if (!owner.empty()) {
+                 --players.at(owner).paintCount;
+             }
+-            owner = best->second;
+-            ++players.at(owner).paintCount;
++            owner = id;
++            ++p.paintCount;
+             emit(owner, "JellyPainted", index);
+         }
+     }
+@@ -261,11 +398,14 @@
+         return glm::length(tiles[a].position) < glm::length(tiles[b].position);
+     });
+     std::size_t index = 0;
+-    for (auto& [id, p] : players) {
++    for (const auto& id : order) {
++        auto& p = players.at(id);
++        p.status.moveSpeed = 15;
++        p.status.jumpForce = 13;
+         p.status.level = 1;
+         p.status.modelScale = scales.front();
+         const auto tile = centers[index++ % centers.size()];
+-        Relocate(p, tiles[tile].position + glm::vec3(0, 2, 0));
++        Relocate(p, tiles[tile].position + glm::vec3(0, 0.5f, 0));
+     }
+     nextWave = Pattern(0).safeMs;
+     SpawnPickups();
+@@ -363,7 +503,8 @@
+ 
+ void ModeRules::Survival()
+ {
+-    for (auto& [id, p] : players) {
++    for (const auto& id : order) {
++        auto& p = players.at(id);
+         auto& s = p.status;
+         if (!p.alive) {
+             continue;
+@@ -372,6 +513,8 @@
+             lastFall[id] = now;
+             if (s.level == 1) {
+                 p.alive = false;
++                ++p.deaths;
++                ResetContact(p);
+                 s.outcome = Outcome::Failure;
+                 emit(id, "Eliminated", now);
+             } else {
+@@ -385,7 +528,7 @@
+                     }
+                 }
+                 const auto tile = safe.at(GameRandom::Below(random, static_cast<std::uint32_t>(safe.size())));
+-                Relocate(p, tiles.at(tile).position + glm::vec3(0, std::max(2.0f, s.modelScale), 0));
++                Relocate(p, tiles.at(tile).position + glm::vec3(0, 2, 0));
+                 emit(id, "SafeReturn", tile);
+             }
+             continue;
+@@ -418,12 +561,13 @@
+     relocations.clear();
+     if (config.mode == "classic") {
+         Classic();
+-    } else if (config.mode == "eat_battle") {
+-        Battle();
+     } else if (config.mode == "survival") {
+         Survival();
+-    } else {
++    } else if (config.mode == "color_paint") {
+         Paint(jellies);
++    }
++    if (!Finished() && order.size() >= 2) {
++        ResolveContacts();
+     }
+     const auto remaining = std::max(0.0, config.limitSeconds - now / 1000.0);
+     for (auto& [id, p] : players) {
+@@ -453,36 +597,55 @@
+     }
+ }
+ 
++bool RanksAhead(const std::string& mode, const PlayerState& a, const PlayerState& b)
++{
++    // The JS host uses a stable sort over the room's insertion order.
++    if (mode == "color_paint") {
++        if (a.paintCount != b.paintCount) {
++            return a.paintCount > b.paintCount;
++        }
++        const auto left = Fold(a.name), right = Fold(b.name);
++        if (left != right) {
++            return left < right;
++        }
++        if (a.name != b.name) {
++            // For equal Latin letters localeCompare puts lower case first.
++            return a.name > b.name;
++        }
++        return a.rosterIndex < b.rosterIndex;
++    }
++    if (mode == "survival" && a.alive != b.alive) {
++        return a.alive;
++    }
++    if (mode == "eat_battle" && a.kills != b.kills) {
++        return a.kills > b.kills;
++    }
++    if (mode == "classic" && a.clearRank != b.clearRank) {
++        return b.clearRank == 0 || (a.clearRank && a.clearRank < b.clearRank);
++    }
++    const auto left = std::tie(a.status.level, a.status.score);
++    const auto right = std::tie(b.status.level, b.status.score);
++    return left == right ? a.rosterIndex < b.rosterIndex : left > right;
++}
++
+ MatchResult ModeRules::Result(Counter tick) const
+ {
+     MatchResult result{config.matchId, reason.empty() ? "aborted" : reason, tick};
+     if (!Finished()) {
+         return result;
+     }
+-    std::vector<const PlayerState*> order;
+-    for (const auto& [id, p] : players) {
+-        order.push_back(&p);
+-    }
+-    std::stable_sort(order.begin(), order.end(), [&](const auto* a, const auto* b) {
+-        if (config.mode == "color_paint") {
+-            return a->paintCount == b->paintCount ? Fold(a->name) < Fold(b->name) : a->paintCount > b->paintCount;
+-        }
+-        if (config.mode == "survival" && a->alive != b->alive) {
+-            return a->alive;
+-        }
+-        if (config.mode == "eat_battle" && a->kills != b->kills) {
+-            return a->kills > b->kills;
+-        }
+-        if (config.mode == "classic" && a->clearRank != b->clearRank) {
+-            return b->clearRank == 0 || (a->clearRank && a->clearRank < b->clearRank);
+-        }
+-        return std::tie(a->status.level, a->status.score) > std::tie(b->status.level, b->status.score);
++    std::vector<const PlayerState*> ranked;
++    for (const auto& id : order) {
++        ranked.push_back(&players.at(id));
++    }
++    std::stable_sort(ranked.begin(), ranked.end(), [&](const auto* a, const auto* b) {
++        return RanksAhead(config.mode, *a, *b);
+     });
+-    for (const auto* player : order) {
++    for (const auto* player : ranked) {
+         result.standings.push_back({player->id, player->status.score, int(result.standings.size()) + 1});
+     }
+-    if (!order.empty() && reason != "eliminated") {
+-        result.winnerId = order.front()->id;
++    if (!ranked.empty() && reason != "eliminated") {
++        result.winnerId = ranked.front()->id;
+     }
+     return result;
+ }
+diff --git a/src/ModeRules.h b/src/ModeRules.h
+--- a/src/ModeRules.h
++++ b/src/ModeRules.h
+@@ -12,22 +12,32 @@
+ 
+ SurvivalPattern Pattern(int cycle);
+ float BattleSpeed(float base, float scale);
++bool CanEatOnContact(const PlayerState& attacker, const PlayerState& victim, Counter nowMs);
+ bool CanEat(const PlayerState& attacker, const PlayerState& victim, Counter nowMs);
+ bool SupportedMode(const std::string& mode);
++bool RanksAhead(const std::string& mode, const PlayerState& a, const PlayerState& b);
+ 
+ // Created once per match. World contacts and movement are supplied by the host.
+ class ModeRules {
+ public:
++    using Roster = std::vector<std::pair<std::string, PlayerState>>;
++    struct ContactMotion {
++        glm::vec2 offset{};
++        float hop = 0;
++        bool stunned = false;
++    };
+     using Notify = std::function<void(const std::string&, std::string_view, Counter)>;
+ 
+     ModeRules(const MatchConfig& config, Notify notify);
+-    void Start(std::map<std::string, PlayerState> initial);
++    void Start(Roster initial);
++    const ContactMotion& Motion(const std::string& id) const { return contacts.at(id).motion; }
+     void Leave(const std::string& id);
+     void Prepare(Counter tick);
+     void Resolve(const std::vector<StageTwo::Jelly>& jellies);
+     void WriteSnapshot(WorldSnapshot& snapshot) const;
+     MatchResult Result(Counter tick) const;
+     bool Active(const std::string& id) const;
++    Counter ElapsedMs() const { return now; }
+     bool Finished() const { return !reason.empty(); }
+     bool UsesAbsorption() const { return config.mode == "classic" || config.mode == "eat_battle"; }
+     const std::string& Mode() const { return config.mode; }
+@@ -39,7 +49,9 @@
+ 
+ private:
+     void Classic();
+-    void Battle();
++    void ResolveContacts();
++    void Eat(PlayerState& attacker, PlayerState& victim);
++    void ResetContact(const PlayerState& player);
+     void Paint(const std::vector<StageTwo::Jelly>& jellies);
+     void StartSurvival();
+     void AdvanceTiles();
+@@ -51,7 +63,16 @@
+     MatchConfig config;
+     Notify emit;
+     std::mt19937 random;
++    struct Contact {
++        glm::vec2 previous{}, velocity{}, separation{};
++        float hop = 0;
++        Counter stunUntilMs = 0;
++        ContactMotion motion;
++    };
+     std::map<std::string, PlayerState> players;
++    std::vector<std::string> order;
++    std::map<std::string, Contact> contacts;
++    std::map<std::pair<std::string, std::string>, Counter> lastBump;
+     std::map<std::string, glm::vec3> relocations;
+     std::map<std::string, Counter> lastFall;
+     std::map<std::string, std::string> owners;
+diff --git a/src/MultiplayerWorld.cpp b/src/MultiplayerWorld.cpp
+--- a/src/MultiplayerWorld.cpp
++++ b/src/MultiplayerWorld.cpp
+@@ -88,10 +88,40 @@
+     auto& actor = players.at(id);
+     const auto delta = static_cast<float>(seconds);
+     const auto& status = modes->Player(id).status;
+-    if (actor.present) {
+-        AdvanceMotor(actor.motor, actor.axes, delta, input, cameraRotation, status, actor.report,
+-            [&](glm::vec3 displacement) { return physics.MovePlayer(id, displacement, delta); });
++    if (!actor.present) {
++        return;
+     }
++    const auto& motion = modes->Motion(id);
++    if (motion.hop > 0) {
++        actor.motor.ApplyVerticalImpulse(motion.hop);
++    }
++    const auto controls = motion.stunned ? Input{} : input;
++    if (motion.stunned) {
++        actor.axes = {};
++    }
++    if (modes->Mode() == "survival") {
++        // The web arena checks the feet against a square, independent of the growing capsule.
++        const auto before = actor.motor.GetMode();
++        actor.motor.UpdateOnPlatforms(delta, {controls.axes, controls.jump}, motion.offset,
++            status.moveSpeed, status.jumpForce, [&](glm::vec3 at) {
++                const auto& tiles = modes->Tiles();
++                return std::any_of(tiles.begin(), tiles.end(), [&](const TileState& tile) {
++                    return tile.phase != "gone" && std::abs(at.x - tile.position.x) <= 5.55f &&
++                        std::abs(at.z - tile.position.z) <= 5.55f;
++                });
++            });
++        if (actor.report && before != actor.motor.GetMode()) {
++            constexpr std::array<std::string_view, 3> events{"Idle", "Move", "Jump"};
++            actor.report(events.at(static_cast<std::size_t>(actor.motor.GetMode())), 0);
++        }
++        return;
++    }
++    AdvanceMotor(actor.motor, actor.axes, delta, controls, cameraRotation, status, actor.report,
++        [&](glm::vec3 displacement) {
++            displacement.x += motion.offset.x;
++            displacement.z += motion.offset.y;
++            return physics.MovePlayer(id, displacement, delta);
++        });
+ }
+ 
+ void MultiplayerWorld::Step(double seconds)
+diff --git a/src/PlayerMotor.cpp b/src/PlayerMotor.cpp
+--- a/src/PlayerMotor.cpp
++++ b/src/PlayerMotor.cpp
+@@ -8,6 +8,41 @@
+ PlayerMotor::PlayerMotor(glm::vec3 position, glm::quat rotation, float gravity, float terminal, float rotateSpeed)
+     : position(position), rotation(rotation), gravity(gravity), terminal(terminal), rotateSpeed(rotateSpeed)
+ {
++}
++
++void PlayerMotor::ApplyVerticalImpulse(float speed)
++{
++    if (speed > verticalSpeed) {
++        verticalSpeed = speed;
++        grounded = false;
++        mode = MoveMode::Jump;
++    }
++}
++
++void PlayerMotor::UpdateOnPlatforms(float seconds, MotionInput input, glm::vec2 offset, float speed,
++    float jumpForce, const std::function<bool(glm::vec3)>& overPlatform)
++{
++    const bool moving = glm::length(input.axes) > 0.01f;
++    if (moving) {
++        const auto axes = glm::normalize(input.axes);
++        const auto direction = glm::vec3(axes.y - axes.x, 0, axes.y + axes.x) * 0.70710678f;
++        position += direction * (speed * seconds);
++        rotation = glm::quatLookAtRH(direction, glm::vec3(0, 1, 0));
++    }
++    position += glm::vec3(offset.x, 0, offset.y);
++    if (input.jump && grounded) {
++        verticalSpeed = jumpForce;
++        grounded = false;
++    }
++    const float previousY = position.y;
++    verticalSpeed = std::max(-48.0f, verticalSpeed - 28.0f * seconds);
++    position.y += verticalSpeed * seconds;
++    grounded = verticalSpeed <= 0 && previousY >= -0.85f && position.y <= 0 && overPlatform(position);
++    if (grounded) {
++        position.y = 0;
++        verticalSpeed = 0;
++    }
++    mode = !grounded ? MoveMode::Jump : moving ? MoveMode::Move : MoveMode::Idle;
+ }
+ 
+ void PlayerMotor::Update(float seconds, MotionInput input, const glm::quat& unityCameraRotation,
+diff --git a/src/PlayerMotor.h b/src/PlayerMotor.h
+--- a/src/PlayerMotor.h
++++ b/src/PlayerMotor.h
+@@ -23,6 +23,9 @@
+     PlayerMotor(glm::vec3 position, glm::quat rotation, float gravity, float terminal, float rotateSpeed);
+     void Update(float seconds, MotionInput input, const glm::quat& unityCameraRotation,
+         float speed, float jumpForce, const std::function<MoveResult(glm::vec3)>& move);
++    void ApplyVerticalImpulse(float speed);
++    void UpdateOnPlatforms(float seconds, MotionInput input, glm::vec2 offset, float speed, float jumpForce,
++        const std::function<bool(glm::vec3)>& overPlatform);
+     MoveMode GetMode() const { return mode; }
+     glm::vec3 GetPosition() const { return position; }
+     glm::quat GetRotation() const { return rotation; }
+diff --git a/src/RoomFlow.h b/src/RoomFlow.h
+new file mode 100644
+--- /dev/null
++++ b/src/RoomFlow.h
+@@ -0,0 +1,61 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Timings in milliseconds, measured from the room clock (JellyPang df08f80).
++namespace JellyCore::RoomFlow {
++inline constexpr int readyMs = 5000, voteMs = 10000, finalVoteMs = 1500;
++inline constexpr int rouletteMs = 4500, spinMs = 3400, countdownMs = 3400, resultsMs = 5000;
++inline constexpr std::size_t nicknameLimit = 14;
++
++inline std::size_t RequiredReady(std::size_t players)
++{
++    return std::max<std::size_t>(2, players / 2 + 1);
++}
++
++struct Ticket {
++    std::string playerId, playerName, modeId;
++};
++
++// Keep duplicate mode votes. Only the authority draws a single index from this list.
++inline std::vector<Ticket> Tickets(const std::vector<Ticket>& roster, const std::vector<std::string>& modes)
++{
++    std::vector<Ticket> tickets;
++    for (const auto& vote : roster) {
++        if (std::find(modes.begin(), modes.end(), vote.modeId) != modes.end()) {
++            tickets.push_back(vote);
++        }
++    }
++    if (tickets.empty()) {
++        for (const auto& mode : modes) {
++            tickets.push_back({"system", "DEFAULT", mode});
++        }
++    }
++    return tickets;
++}
++
++inline int LandingIndex(int count, int winner)
++{
++    if (count < 1 || winner < 0 || winner >= count) {
++        return -1;
++    }
++    const int repeats = std::max(6, (32 + count - 1) / count);
++    return (repeats - 2) * count + winner;
++}
++
++inline float RouletteCenter(int remainingMs, int landing)
++{
++    const float t = std::clamp((rouletteMs - remainingMs) / float(spinMs), 0.0f, 1.0f);
++    const float tail = (1 - t) * (1 - t);
++    // Five cards fit on the native canvas, with the third under the pointer at rest.
++    return landing - (landing - 2) * tail * tail;
++}
++
++inline const char* Countdown(int remainingMs)
++{
++    return remainingMs > 2400 ? "3" : remainingMs > 1400 ? "2" : remainingMs > 400 ? "1" : "START!";
++}
++}
+diff --git a/src/RoomRules.cpp b/src/RoomRules.cpp
+--- a/src/RoomRules.cpp
++++ b/src/RoomRules.cpp
+@@ -14,6 +14,8 @@
+         return "waiting";
+     case RoomPhase::Voting:
+         return "voting";
++    case RoomPhase::Roulette:
++        return "roulette";
+     case RoomPhase::Loading:
+         return "loading";
+     case RoomPhase::Countdown:
+@@ -34,7 +36,7 @@
+         throw std::invalid_argument("Invalid room settings");
+     }
+     for (const auto time : {settings.readyDelay, settings.votingTime, settings.votingFastFinish, settings.loadingLimit,
+-            settings.countdownTime, settings.resultTime}) {
++            settings.countdownTime, settings.resultTime, settings.rouletteTime}) {
+         if (time.count() < 0) {
+             throw std::invalid_argument("Invalid room timing");
+         }
+@@ -43,7 +45,7 @@
+ 
+ std::size_t RoomRules::RequiredReady() const
+ {
+-    return std::max(minPlayers, members.size() / 2 + 1);
++    return JellyCore::RoomFlow::RequiredReady(members.size());
+ }
+ 
+ std::size_t RoomRules::ReadyCount() const
+@@ -138,6 +140,17 @@
+             ReviewVotes(now);
+         }
+         break;
++    case RoomPhase::Roulette:
++        if (members.size() < minPlayers || wasReady || hadVoted) {
++            ReturnToWaiting();
++        } else {
++            // A non-voter can leave before loading without affecting the draw.
++            auto& roster = match->players;
++            roster.erase(std::remove_if(roster.begin(), roster.end(), [&](const auto& player) {
++                return player.id == playerId;
++            }), roster.end());
++        }
++        break;
+     case RoomPhase::Loading:
+     case RoomPhase::Countdown:
+         // The roster has already been sent to the server and every client.
+@@ -207,19 +220,15 @@
+     }
+ }
+ 
+-std::string RoomRules::DrawMode()
+-{
+-    // Each vote is one ticket. Every mode gets one if nobody voted.
+-    std::vector<std::string> tickets;
++std::string RoomRules::DrawMode(MatchPlan& plan)
++{
++    std::vector<JellyCore::RoomFlow::Ticket> roster;
+     for (const auto& member : members) {
+-        if (!member.vote.empty()) {
+-            tickets.push_back(member.vote);
+-        }
+-    }
+-    if (tickets.empty()) {
+-        tickets = settings.modes;
+-    }
+-    return tickets[GameRandom::Below(random, static_cast<std::uint32_t>(tickets.size()))];
++        roster.push_back({member.id, member.name, member.vote});
++    }
++    plan.tickets = JellyCore::RoomFlow::Tickets(roster, settings.modes);
++    plan.winningIndex = GameRandom::Below(random, static_cast<std::uint32_t>(plan.tickets.size()));
++    return plan.tickets[plan.winningIndex].modeId;
+ }
+ 
+ void RoomRules::PrepareMatch(TimePoint now)
+@@ -227,7 +236,7 @@
+     MatchPlan plan;
+     plan.generation = ++lastGeneration;
+     plan.matchId = settings.id + "-" + std::to_string(plan.generation);
+-    plan.mode = DrawMode();
++    plan.mode = DrawMode(plan);
+     plan.seed = static_cast<std::uint32_t>(random());
+     for (auto& member : members) {
+         member.loaded = false;
+@@ -235,6 +244,10 @@
+     }
+     match = std::move(plan);
+     serverLoaded = false;
++    if (settings.rouletteTime.count()) {
++        Enter(RoomPhase::Roulette, now + settings.rouletteTime);
++        return;
++    }
+     Enter(RoomPhase::Loading, now + settings.loadingLimit);
+     Emit(Kind::MatchPrepared);
+ }
+@@ -333,6 +346,10 @@
+     case RoomPhase::Voting:
+         PrepareMatch(now);
+         break;
++    case RoomPhase::Roulette:
++        Enter(RoomPhase::Loading, now + settings.loadingLimit);
++        Emit(Kind::MatchPrepared);
++        break;
+     case RoomPhase::Loading:
+         Cancel("loading_timeout");
+         break;
+diff --git a/src/RoomRules.h b/src/RoomRules.h
+--- a/src/RoomRules.h
++++ b/src/RoomRules.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include "RoomFlow.h"
+ 
+ #include <chrono>
+ #include <cstddef>
+@@ -11,7 +13,7 @@
+ namespace JellyServer {
+ using TimePoint = std::chrono::steady_clock::time_point;
+ 
+-enum class RoomPhase { Waiting, Voting, Loading, Countdown, Playing, Ended };
++enum class RoomPhase { Waiting, Voting, Roulette, Loading, Countdown, Playing, Ended };
+ enum class JoinResult { Accepted, InvalidPlayer, AlreadyJoined, RoomFull, MatchInProgress };
+ 
+ // The name used by phase messages. The client compares "waiting" and "voting".
+@@ -21,8 +23,10 @@
+     std::string id;
+     std::vector<std::string> modes;
+     std::size_t maxPlayers = 4;
+-    std::chrono::milliseconds readyDelay{5000}, votingTime{10000}, votingFastFinish{1500}, loadingLimit{45000},
+-        countdownTime{3400}, resultTime{5000};
++    std::chrono::milliseconds readyDelay{JellyCore::RoomFlow::readyMs}, votingTime{JellyCore::RoomFlow::voteMs},
++        votingFastFinish{JellyCore::RoomFlow::finalVoteMs}, loadingLimit{45000},
++        countdownTime{JellyCore::RoomFlow::countdownMs}, resultTime{JellyCore::RoomFlow::resultsMs},
++        rouletteTime{JellyCore::RoomFlow::rouletteMs};
+ };
+ 
+ struct RoomMember {
+@@ -39,6 +43,8 @@
+     std::uint64_t generation = 0;
+     std::uint32_t seed = 0;
+     std::vector<Player> players;
++    std::vector<JellyCore::RoomFlow::Ticket> tickets;
++    std::size_t winningIndex = 0;
+     // Set when everyone has loaded. It stays available after the countdown ends.
+     std::optional<TimePoint> startAt;
+ };
+@@ -89,7 +95,7 @@
+     const std::vector<RoomMember>& Members() const { return members; }
+     // In Waiting this is set only while a majority is ready.
+     std::optional<TimePoint> Deadline() const { return deadline; }
+-    // Present from Loading until the room returns to Waiting.
++    // Present from Roulette until the room returns to Waiting.
+     const std::optional<MatchPlan>& Match() const { return match; }
+     std::size_t RequiredReady() const;
+     std::size_t ReadyCount() const;
+@@ -107,7 +113,7 @@
+     void ReturnToWaiting();
+     void Cancel(const std::string& reason);
+     bool MatchActive(std::uint64_t generation) const;
+-    std::string DrawMode();
++    std::string DrawMode(MatchPlan& plan);
+ 
+     RoomSettings settings;
+     std::mt19937 random;
+diff --git a/src/ServerRoom.cpp b/src/ServerRoom.cpp
+--- a/src/ServerRoom.cpp
++++ b/src/ServerRoom.cpp
+@@ -159,8 +159,16 @@
+     using Kind = RoomEvent::Kind;
+     switch (event.kind) {
+     case Kind::PlayerJoined:
++        for (const auto& member : rules.Members()) {
++            if (member.id != event.playerId) {
++                Send(member.id, WithReady({{"type", "ready_update"}, {"phase", PhaseName(rules.Phase())}}));
++            }
++        }
+         break;
+     case Kind::PlayerLeft:
++        if (!match && rules.Phase() == event.phase) {
++            Broadcast(WithReady({{"type", "ready_update"}, {"phase", PhaseName(event.phase)}}));
++        }
+         if (match) {
+             if (match->runner) {
+                 match->runner->RemovePlayer(event.playerId);
+@@ -180,7 +188,7 @@
+                 votes[member.id] = member.vote;
+             }
+         }
+-        Broadcast({{"type", "vote_update"}, {"room", rules.Id()}, {"phase", PhaseName(event.phase)}, {"votes", votes}});
++        Broadcast(WithReady({{"type", "vote_update"}, {"phase", PhaseName(event.phase)}, {"votes", votes}}));
+         break;
+     }
+     case Kind::PhaseChanged: {
+@@ -188,6 +196,16 @@
+         auto update = WithReady({{"type", "phase_update"}, {"phase", PhaseName(event.phase)}});
+         if (rules.Match()) {
+             update["selectedModeId"] = rules.Match()->mode;
++        }
++        if (event.phase == RoomPhase::Roulette && rules.Match()) {
++            const auto& plan = *rules.Match();
++            update["winningTicketIndex"] = plan.winningIndex;
++            auto tickets = Json::array();
++            for (const auto& ticket : plan.tickets) {
++                tickets.push_back({{"playerId", ticket.playerId}, {"playerName", ticket.playerName},
++                    {"modeId", ticket.modeId}});
++            }
++            update["rouletteTickets"] = std::move(tickets);
+         }
+         Broadcast(update);
+         if (event.phase == RoomPhase::Ended || event.phase == RoomPhase::Waiting) {
+@@ -274,12 +292,25 @@
+ 
+ Json ServerRoom::WithReady(Json message) const
+ {
++    const auto server = WallMilliseconds();
++    message["serverTimeMs"] = server;
++    message["phaseEndsAtMs"] = nullptr;
++    if (const auto end = rules.Deadline()) {
++        const auto remaining = *end - std::chrono::steady_clock::now();
++        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
++        message["phaseEndsAtMs"] = server + std::max<std::int64_t>(0, ms);
++    }
++    auto players = Json::array();
+     auto ready = Json::array();
+     for (const auto& member : rules.Members()) {
++        players.push_back({{"id", member.id}, {"name", member.name}});
+         if (member.ready) {
+             ready.push_back(member.id);
+         }
+     }
++    message["players"] = std::move(players);
++    message["readyCount"] = ready.size();
++    message["requiredMajority"] = rules.RequiredReady();
+     message.update({{"room", rules.Id()}, {"readyPlayerIds", std::move(ready)},
+         {"requiredReady", rules.RequiredReady()}, {"playerCount", rules.Members().size()}});
+     return message;
+diff --git a/tests/ClassicHostReplayTest.cpp b/tests/ClassicHostReplayTest.cpp
+--- a/tests/ClassicHostReplayTest.cpp
++++ b/tests/ClassicHostReplayTest.cpp
+@@ -53,7 +53,8 @@
+         keyboard.axes.x = i < 3 ? 1.0f : 0.0f;
+         host.Advance(step, keyboard);
+     }
+-    Require(host.Result() && host.Result()->reason == "cleared", "Simultaneous clear");
++    Require(host.Result() && host.Result()->reason == "timeout" && host.Result()->tick == 200,
++        "Cleared players must retain their ranks until the room deadline");
+     const auto result = ReadResult(Encode(*host.Result()));
+     Require(result.winnerId == "keyboard" && result.standings.size() == 2, "Winner");
+     const auto state = ReadSnapshot(Encode(host.Snapshot()));
+diff --git a/tests/HeadlessIpcTest.py b/tests/HeadlessIpcTest.py
+--- a/tests/HeadlessIpcTest.py
++++ b/tests/HeadlessIpcTest.py
+@@ -85,10 +85,15 @@
+         process.stdin.write(control('match_start', serverTimeMs=1001, startAtMs=1000) +
+                             input_packet(1, moveX=0) + input_packet(1, moveX=0, senderId='p2'))
+         process.stdin.flush()
++        # The spawn bump at 1 s lifts both players. Send the second jump after they land.
++        bumped = set()
+         while True:
+             state = ipc.receive(process.stdout)
+-            if state['type'] == 'world_snapshot' and state['tick'] >= 65:
++            if state.get('kind') == 'PlayerBump':
++                bumped.add(state['playerId'])
++            if state['type'] == 'world_snapshot' and state['tick'] >= 85:
+                 break
++        self.assertEqual(bumped, {'p1', 'p2'})
+         self.assertEqual([p['lastJumpId'] for p in state['players']], [1, 1])
+         # After landing and the 300 ms expiry only the new jump ID may trigger a jump.
+         process.stdin.write(input_packet(2, moveX=0) + input_packet(2, moveX=0, senderId='p2', jumpId=2))
+diff --git a/tests/ModeRulesTest.cpp b/tests/ModeRulesTest.cpp
+--- a/tests/ModeRulesTest.cpp
++++ b/tests/ModeRulesTest.cpp
+@@ -1,5 +1,6 @@
+ #include "GameCore.h"
+ #include "ModeRules.h"
++#include "ColorPaintArena.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -35,7 +36,7 @@
+     a.status.modelScale = std::nextafter(threshold, 0.0f);
+     Require(!CanEat(a, b, 0), "Below 1.12 ratio");
+     a.status.modelScale = threshold;
+-    b.position = {2.4f, 3.5f, 0};
++    b.position = {test.at("minimumRadius").get<float>(), 3.5f, 0};
+     Require(CanEat(a, b, 0), "Inclusive contact boundary");
+     b.position.x += 0.01f;
+     Require(!CanEat(a, b, 0), "Outside radius");
+@@ -48,20 +49,24 @@
+     c.id = "c";
+     ModeRules mode(config, ignore);
+     mode.Start({{"a", a}, {"b", b}, {"c", c}});
+-    mode.Prepare(1);
++    Require(mode.Player("b").shieldUntilMs == test.at("startShieldMs"), "Missing start shield");
++    mode.Prepare(149);
++    mode.Resolve({});
++    Require(mode.Player("b").alive && mode.Player("a").kills == 0, "Start shield ended early");
++    mode.Prepare(150);
+     mode.Resolve({});
+     const auto& victim = mode.Player("b");
+     Require(mode.Player("a").status.score == test.at("kill") && !mode.Player("c").kills &&
+         !victim.alive && !mode.Active("b") && victim.deaths == 1 &&
+-        victim.respawnAtMs == 20 + test.at("respawnMs").get<Counter>() &&
++        victim.respawnAtMs == 3000 + test.at("respawnMs").get<Counter>() &&
+         victim.shieldUntilMs == victim.respawnAtMs + test.at("shieldMs").get<Counter>(), "Contested kill");
+-    mode.Prepare(150);
++    mode.Prepare(299);
+     mode.Resolve({});
+     Require(!victim.alive && mode.Player("a").kills == 1, "Early revival");
+-    mode.Prepare(151);
+-    mode.Resolve({});
+-    Require(victim.alive && mode.Active("b") && !CanEat(a, victim, 6519), "Revival shield");
+-    mode.Prepare(326);
++    mode.Prepare(300);
++    mode.Resolve({});
++    Require(victim.alive && mode.Active("b") && !CanEat(a, victim, 9499), "Revival shield");
++    mode.Prepare(475);
+     mode.Resolve({});
+     Require(!victim.alive && victim.deaths == 2 && mode.Player("a").kills == 2, "Shield expiry");
+     mode.Prepare(7500);
+@@ -180,6 +185,125 @@
+         "Level one elimination");
+ }
+ 
++void WebContacts(MatchConfig config, const Json& test)
++{
++    config.limitSeconds = 10;
++    for (const std::string name : {"classic", "survival", "eat_battle", "color_paint"}) {
++        config.mode = name;
++        auto a = MakePlayer("a"), b = MakePlayer("b");
++        b.position.x = 1;
++        std::vector<Counter> stuns;
++        ModeRules mode(config, [&](const auto&, auto kind, Counter value) {
++            if (kind == "PlayerBump") {
++                stuns.push_back(value);
++            }
++        });
++        mode.Start({{"a", a}, {"b", b}});
++        mode.Sync("a", a);
++        mode.Sync("b", b);
++        mode.Prepare(49);
++        mode.Resolve({});
++        Require(stuns.empty(), "Spawn grace");
++        mode.Prepare(50);
++        mode.Resolve({});
++        const auto& expected = test.at(name == "survival" ? "survival" : "standard");
++        Require(stuns.size() == 2 && stuns[0] == expected.at("stunMs") && stuns[0] == stuns[1],
++            "Both players should receive web stun");
++        mode.Prepare(51);
++        const auto first = mode.Motion("a");
++        Require(first.stunned && first.hop == expected.at("hop").get<float>() &&
++            std::abs(first.offset.x + expected.at("speed").get<float>() * config.fixedSeconds) < 1e-5 &&
++            first.offset == -mode.Motion("b").offset, "Web impulse");
++        mode.Resolve({});
++        mode.Prepare(52);
++        Require(mode.Motion("a").hop == 0 && std::abs(mode.Motion("a").offset.x -
++            first.offset.x * std::exp(-expected.at("decay").get<float>() * config.fixedSeconds)) < 1e-5,
++            "Impulse decay or repeated hop");
++        mode.Prepare(72);
++        mode.Resolve({});
++        Require(stuns.size() == 2 && !mode.Motion("a").stunned, "Pair cooldown or input lock");
++        mode.Prepare(73);
++        mode.Resolve({});
++        Require(stuns.size() == 4, "Pair cooldown did not expire");
++    }
++
++    config.mode = "eat_battle";
++    for (const auto crossing : {false, true}) {
++        auto a = MakePlayer("a"), b = MakePlayer("b");
++        a.status.level = 2;
++        a.status.modelScale = 3.1f;
++        b.position.x = crossing ? -4 : 2.9f;
++        ModeRules mode(config, ignore);
++        mode.Start({{"a", a}, {"b", b}});
++        mode.Prepare(200);
++        b.position.x = std::abs(b.position.x);
++        mode.Sync("b", b);
++        mode.Resolve({});
++        Require(mode.Player("a").kills == 1 && !mode.Player("b").alive, "Eat radius or swept contact");
++        mode.Prepare(201);
++        Require(!mode.Motion("a").stunned && !mode.Motion("b").stunned, "Bump after kill");
++    }
++    auto a = MakePlayer("a"), b = MakePlayer("b");
++    b.position.x = 10;
++    ModeRules tied(config, ignore);
++    tied.Start({{"b", b}, {"a", a}});
++    tied.Prepare(500);
++    tied.Resolve({});
++    Require(tied.Result(500).winnerId == "b", "Complete tie lost registration order");
++    config.mode = "survival";
++    ModeRules fall(config, ignore);
++    fall.Start({{"a", a}, {"b", b}});
++    a.position.y = b.position.y = -13;
++    fall.Prepare(150);
++    fall.Sync("a", a);
++    fall.Sync("b", b);
++    fall.Resolve({});
++    Require(fall.Result(150).reason == "eliminated" && fall.Result(150).winnerId.empty() &&
++        fall.Player("b").deaths == 1, "Simultaneous falls must leave no winner");
++}
++
++void PaintRoster(MatchConfig config, const ContentSource& content)
++{
++    config.mode = "color_paint";
++    const auto scene = content.ReadJson("play.json");
++    ColorPaintArena arena(scene, config.seed);
++    const auto& layout = arena.Jellies();
++    Require(layout.size() == 44 && std::count_if(layout.begin(), layout.end(), [](const auto& jelly) {
++        return jelly.aiEnabled;
++    }) == 27, "Web map spawn selection");
++    Require(layout.front().id == "pj-1" && layout.front().position == glm::vec3(-117.82f, -31.22f, -94.8f),
++        "Paint spawn projection");
++    Require(!arena.Advance(49) && arena.Advance(50) && !arena.Advance(99), "Paint host 20 Hz cadence");
++    const auto still = layout.at(3).position;
++    arena.Advance(5000);
++    Require(layout.at(3).position == still && !layout.at(3).walking, "Fixed paint jelly moved");
++
++    for (const auto reversed : {false, true}) {
++        auto a = MakePlayer("a"), b = MakePlayer("b");
++        a.position.x = 0.5f;
++        b.position.x = 3;
++        int paints = 0;
++        ModeRules mode(config, [&](const auto&, auto kind, auto) {
++            if (kind == "JellyPainted") {
++                ++paints;
++            }
++        });
++        ModeRules::Roster roster{{"a", a}, {"b", b}};
++        if (reversed) {
++            std::reverse(roster.begin(), roster.end());
++        }
++        mode.Start(std::move(roster));
++        StageTwo::Jelly jelly;
++        jelly.id = "pj-1";
++        for (int tick : {3, 5}) {
++            mode.Prepare(tick);
++            mode.Resolve({jelly});
++        }
++        Require(paints == 4 && mode.Player(reversed ? "a" : "b").paintCount == 1 &&
++            mode.Player(reversed ? "b" : "a").status.score == 0, "Last touching player owns the paint");
++    }
++}
++
+ void Transition(const ContentSource& content, MatchConfig config, const std::filesystem::path& output)
+ {
+     GameCore core;
+@@ -193,7 +317,8 @@
+             Require(core.AddPlayer("a", "Zulu") && core.AddPlayer("b", "Alpha") && core.StartMatch(), "Mode start");
+             const auto first = ReadSnapshot(Encode(core.GetSnapshot()));
+             const auto& player = first.players.front();
+-            Require(player.alive && !player.status.score && !player.clearRank && !player.shieldUntilMs &&
++            Require(player.alive && !player.status.score && !player.clearRank &&
++                player.shieldUntilMs == (config.mode == "eat_battle" ? 3000u : 0u) &&
+                 !player.paintCount && !player.kills && !first.tick && first.tiles.empty() == (config.mode != "survival"),
+                 "Mode state leaked");
+             auto record = Json::array();
+@@ -236,6 +361,8 @@
+         const ContentSource fixtures(std::filesystem::u8path(argv[2]));
+         const auto cases = fixtures.ReadJson("mode-cases.json");
+         const auto config = ReadConfig(fixtures.ReadJson("protocol.json").at("config"));
++        WebContacts(config, cases.at("bump"));
++        PaintRoster(config, content);
+         Battle(config, cases.at("eat_battle"));
+         Survival(config, cases.at("survival"), content);
+         Paint(config, cases.at("color_paint"));
+diff --git a/tests/MultiplayerWorldTest.cpp b/tests/MultiplayerWorldTest.cpp
+--- a/tests/MultiplayerWorldTest.cpp
++++ b/tests/MultiplayerWorldTest.cpp
+@@ -50,8 +50,9 @@
+         }
+         if (frame == fps * 5 / 2) {
+             const auto view = core.GetSnapshot();
+-            Require(view.players.at(0).motion == MoveMode::Jump && view.players.at(0).lastJumpId == 1 &&
+-                view.players.at(1).motion != MoveMode::Jump && view.players.at(1).lastJumpId == 0,
++            Require(view.players.at(0).id == "b" && view.players.at(1).id == "a", "Snapshot lost registration order");
++            Require(view.players.at(1).motion == MoveMode::Jump && view.players.at(1).lastJumpId == 1 &&
++                view.players.at(0).motion != MoveMode::Jump && view.players.at(0).lastJumpId == 0,
+                 "Jump leaked to second player");
+         }
+         const auto now = start + std::chrono::nanoseconds(1000000000LL * (frame + 1) / fps);
+diff --git a/tests/RoomRulesTest.cpp b/tests/RoomRulesTest.cpp
+--- a/tests/RoomRulesTest.cpp
++++ b/tests/RoomRulesTest.cpp
+@@ -23,6 +23,7 @@
+ RoomSettings Settings()
+ {
+     RoomSettings settings;
++    settings.rouletteTime = 0ms; // Legacy sequence tests skip the presentation interval.
+     settings.id = "server-1";
+     settings.modes = allModes;
+     return settings;
+@@ -108,6 +109,41 @@
+         std::none_of(members.begin(), members.end(), [](const auto& member) {
+             return member.ready || member.loaded || !member.vote.empty();
+         }), reason);
++}
++
++void Roulette()
++{
++    auto settings = Settings();
++    settings.rouletteTime = RoomSettings{}.rouletteTime;
++    Room room(2, 1, settings);
++    room.ToVoting();
++    room.rules.Vote("p2", "classic", room.now);
++    room.rules.Vote("p1", "classic", room.now);
++    room.After(1500ms);
++    const auto& plan = *room.rules.Match();
++    Check(room.rules.Phase() == RoomPhase::Roulette && plan.tickets.size() == 2 &&
++        plan.tickets[0].playerId == "p1" && plan.tickets[1].playerId == "p2" &&
++        plan.tickets.at(plan.winningIndex).modeId == plan.mode, "Invalid draw");
++    Check(!room.rules.ServerLoaded(plan.generation, room.now), "Accepted loading during roulette");
++    room.After(4499ms);
++    Check(room.rules.Phase() == RoomPhase::Roulette && !room.rules.Joinable(), "Roulette ended too early");
++    room.After(1ms);
++    Check(room.rules.Phase() == RoomPhase::Loading, "Loading did not start after roulette");
++    Room spectator(3, 3, settings);
++    spectator.rules.SetReady("p1", true, spectator.now);
++    spectator.rules.SetReady("p2", true, spectator.now);
++    spectator.After(5s);
++    spectator.rules.Vote("p2", "survival", spectator.now);
++    spectator.After(10s);
++    spectator.rules.Leave("p3", spectator.now);
++    Check(spectator.rules.Phase() == RoomPhase::Roulette && spectator.rules.Match()->players.size() == 2 &&
++        spectator.rules.Match()->mode == "survival", "A non-voter changed the draw");
++    Room empty(2, 2, settings);
++    empty.ToVoting();
++    empty.After(10s);
++    Check(empty.rules.Match()->tickets.size() == 4, "Missing default tickets");
++    empty.rules.Leave("p1", empty.now);
++    Check(!empty.rules.Match() && empty.rules.Joinable(), "Departure during roulette kept a stale roster");
+ }
+ 
+ void FullMatch()
+@@ -433,6 +469,7 @@
+ int main()
+ {
+     try {
++        Roulette();
+         FullMatch();
+         Joining();
+         Ready();
+diff --git a/tests/RoomServerTest.cpp b/tests/RoomServerTest.cpp
+--- a/tests/RoomServerTest.cpp
++++ b/tests/RoomServerTest.cpp
+@@ -43,6 +43,7 @@
+     settings.host = "127.0.0.1";
+     settings.port = 0;
+     settings.room.modes = {"classic"};
++    settings.room.rouletteTime = 50ms;
+     settings.room.readyDelay = 50ms;
+     settings.room.votingTime = 3s;
+     settings.room.votingFastFinish = 50ms;
+@@ -236,8 +237,10 @@
+     // The port is taken now. That must not disturb the app or the open room.
+     open(other);
+     other.Press("host");
+-    Check(title(other, "LAN SERVER") && other.game.panel.notice.find("not available") != std::string::npos,
+-        "Second server on one port: " + other.game.panel.notice);
++    const auto& notice = other.game.panel.notice;
++    // Windows checks before binding. POSIX reports the collision from listen().
++    Check(title(other, "LAN SERVER") && (notice.find("not available") != std::string::npos ||
++        notice.find("Address already in use") != std::string::npos), "Second server on one port: " + notice);
+ 
+     begin();
+     Check(!host.game.Stats().directSent && !guest.game.Stats().directSent, "An app judged the match");
+diff --git a/tests/fixtures/core/mode-cases.json b/tests/fixtures/core/mode-cases.json
+--- a/tests/fixtures/core/mode-cases.json
++++ b/tests/fixtures/core/mode-cases.json
+@@ -1,26 +1,21 @@
+ {
+   "sources": {
+-    "server": {
+-      "repo": "whalsgurdlsep/JellyPang",
+-      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
+-      "file": "WebsocketServer/WebsocketServer/Services/JellyMultiplayerService.cs"
++    "webHost": {
++      "repo": "JellyPang",
++      "commit": "df08f80cc31c0a68627747ff7445bf8b2122f4b7",
++      "file": "JellyGameWeb-main/public/mp/jelly-host-engine.js"
+     },
+-    "webBridge": {
+-      "repo": "whalsgurdlsep/JellyPang",
+-      "commit": "ef9223c2e42d439fc206db676ed15f2f5c55540d",
+-      "file": "WebsocketServer/WebsocketServer/wwwroot/jelly-mp-bridge.js"
+-    },
+-    "web": {
+-      "repo": "SeongwanChoi/JellyGameWeb",
+-      "commit": "4e9955e7d3a4c9cdce47b28b64d62c4a8b7385d2",
+-      "file": "src/engine/Rules.ts",
+-      "lines": "543-551"
+-    }
++    "webScenes": [
++      "WorldPlaySceneBase.ts",
++      "SurvivalScene.ts",
++      "EatBattleScene.ts"
++    ]
+   },
+   "classic": {
+     "source": [
+-      "HandlePlayerClearedAsync",
+-      "BuildRoomSnapshotLocked"
++      "_handleCleared",
++      "_finishMatchByTimeout",
++      "_getSortedPlayers"
+     ],
+     "targetColor": "Red",
+     "targetScaleLevel": 1,
+@@ -32,7 +27,8 @@
+   },
+   "eat_battle": {
+     "source": [
+-      "ProcessEatBattleCollisionsLocked",
++      "_processEatBattleCollisions",
++      "_transitionToPlaying",
+       "applyMode2InverseSpeed"
+     ],
+     "scale": 2,
+@@ -41,14 +37,17 @@
+     "respawnMs": 3000,
+     "shieldMs": 3500,
+     "speedAt10": 0.7961783439490446,
+-    "cpp": "ModeRulesTest/Battle"
++    "cpp": "ModeRulesTest/Battle",
++    "startShieldMs": 3000,
++    "minimumRadius": 2.6,
++    "radiusFactor": 0.58
+   },
+   "survival": {
+     "source": [
+-      "ComputeSurvivalPattern",
+-      "ProcessSurvivalTickLocked",
+-      "TryConsumeSurvivalJellyLocked",
+-      "ApplySurvivalFallLocked"
++      "computeSurvivalPattern",
++      "_processSurvivalTick",
++      "_tryConsumeSurvivalJelly",
++      "_applySurvivalFall"
+     ],
+     "tiers": [
+       [
+@@ -85,12 +84,32 @@
+   },
+   "color_paint": {
+     "source": [
+-      "ProcessColorPaintTickLocked",
+-      "BuildRoomSnapshotLocked"
++      "_processColorPaintTick",
++      "_getSortedPlayers"
+     ],
+     "radius": 3.3,
+     "height": 4.5,
+     "points": 100,
+     "cpp": "ModeRulesTest/Paint"
++  },
++  "bump": {
++    "source": [
++      "_tryCreatePlayerBumpEvent",
++      "_processPlayerBumpCollisions"
++    ],
++    "graceMs": 1000,
++    "cooldownMs": 460,
++    "standard": {
++      "speed": 19.5,
++      "hop": 5.6,
++      "stunMs": 220,
++      "decay": 7.2
++    },
++    "survival": {
++      "speed": 15,
++      "hop": 4.8,
++      "stunMs": 200,
++      "decay": 7.8
++    }
+   }
+ }

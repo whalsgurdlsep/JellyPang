@@ -1,0 +1,11 @@
+{
+  "seed": 47,
+  "jumpTick": 60,
+  "moveStart": 100,
+  "moveEnd": 300,
+  "absorptions": [[4796, 79], [5922, 100]],
+  "score": 200,
+  "failureStart": 7502,
+  "failureEnd": 7577,
+  "tracked": [4, 58, 67]
+}

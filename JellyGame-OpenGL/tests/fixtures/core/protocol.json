@@ -1,0 +1,135 @@
+{
+  "config": {
+    "version": 1,
+    "matchId": "classic-1",
+    "type": "match_config",
+    "mapVersion": "stage9",
+    "rulesVersion": "classic-1",
+    "mode": "classic",
+    "seed": 47,
+    "targetType": 0,
+    "targetLevel": 4,
+    "limitSeconds": 150,
+    "fixedSeconds": 0.019999992102384567
+  },
+  "inputs": [
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": 1,
+      "moveX": 1,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": 2,
+      "moveX": 1,
+      "moveY": 0,
+      "jumpPressed": false,
+      "jumpId": 0
+    }
+  ],
+  "event": {
+    "version": 1,
+    "matchId": "classic-1",
+    "type": "game_event",
+    "tick": 50,
+    "eventId": 1,
+    "kind": "JellyAbsorbed",
+    "playerId": "me",
+    "value": 0
+  },
+  "result": {
+    "version": 1,
+    "matchId": "classic-1",
+    "type": "match_result",
+    "tick": 100,
+    "reason": "cleared",
+    "standings": [
+      {
+        "playerId": "me",
+        "score": 100,
+        "rank": 1
+      }
+    ]
+  },
+  "invalid": [
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": 1,
+      "moveX": 1,
+      "moveY": 2,
+      "jumpPressed": true,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": -1,
+      "moveX": 1,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": 1
+    },
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": 1,
+      "moveX": 1,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": null
+    },
+    {
+      "version": 1,
+      "matchId": "classic-1",
+      "type": "player_input",
+      "sequence": 1,
+      "moveY": 0,
+      "jumpPressed": true,
+      "jumpId": 1
+    }
+  ],
+  "expected": {
+    "sequence": 2,
+    "jumpId": 1,
+    "tick": 1,
+    "events": [
+      "SessionStarted"
+    ],
+    "manualEnd": "aborted",
+    "timeLimitEnd": "timeout"
+  },
+  "participants": [
+    {
+      "id": "me",
+      "name": "Local"
+    }
+  ],
+  "steps": [
+    {
+      "tick": 1,
+      "inputIndices": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "accepted": [
+        true,
+        false,
+        true,
+        false
+      ]
+    }
+  ]
+}

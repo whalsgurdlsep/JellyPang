@@ -1,0 +1,1112 @@
+{
+    "schemaVersion": 1,
+    "scenePath": "Assets/Scenes/Game.unity",
+    "sceneGuid": "7262df0f55cfc3d48b52e8a57068a8a3",
+    "playerId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1545187532055052821-358686133",
+    "floorId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-14062556796193684033-1913828427",
+    "coordinateSystem": "Unity",
+    "camera": {
+        "nodeId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1707815812-0",
+        "clearFlags": "Skybox",
+        "orthographic": true,
+        "orthographicSize": 9.0,
+        "fieldOfView": 60.099998474121097,
+        "nearClipPlane": 0.009999999776482582,
+        "farClipPlane": 1000.0,
+        "cullingMask": 503,
+        "viewport": {
+            "serializedVersion": "2",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 1.0,
+            "height": 1.0
+        },
+        "backgroundColor": {
+            "r": 0.0,
+            "g": 0.0,
+            "b": 0.0,
+            "a": 1.0
+        }
+    },
+    "nodes": [
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1372531510546157485-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6406726367841181488-358686133",
+            "name": "Bip001 R Toe0Nub",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.011319770477712155,
+                "y": 0.0,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -7.105428204633949e-15,
+                "y": 3.422177219540904e-15,
+                "z": -1.7763568394002506e-15,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-14062556796193684033-1913828427",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-919132149155446097-1913828427",
+            "name": "cookie_high.109",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/Resources/Models/BackGroundObjects/Models/plate (1).fbx",
+            "layer": 0,
+            "siblingIndex": 28,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -98.0,
+                "y": 0.0,
+                "z": -0.10000000149011612
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "w": 1.0
+            },
+            "renderers": [
+                {
+                    "type": "MeshRenderer",
+                    "meshId": "4726382e0671ca9459377fd501903c01:-4434520673447221641",
+                    "rootBoneId": "",
+                    "enabled": true,
+                    "materialIds": [
+                        "0871bc7c765238a49b52245945d9fe84:2100000"
+                    ],
+                    "boneIds": []
+                }
+            ]
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1463483434622988343-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1545187532055052821-358686133",
+            "name": "Object001",
+            "tag": "PlayerMesh",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 1,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.0,
+                "y": 0.08386684209108353,
+                "z": -0.02370361238718033
+            },
+            "localScale": {
+                "x": 0.6526880264282227,
+                "y": 0.6526880264282227,
+                "z": 0.6526880264282227
+            },
+            "localRotation": {
+                "x": -0.7071068286895752,
+                "y": 0.0,
+                "z": 0.0,
+                "w": 0.7071068286895752
+            },
+            "renderers": [
+                {
+                    "type": "SkinnedMeshRenderer",
+                    "meshId": "4ba7122cc6f32a24fa245a6d76e4dd12:-3292925553009838691",
+                    "rootBoneId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8137393275025390926-358686133",
+                    "enabled": true,
+                    "materialIds": [
+                        "d731e2cee3b51214ba2f103599931091:2100000"
+                    ],
+                    "boneIds": [
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6629031633023363865-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-4182736914895892187-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8492373352851913081-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7253607288876743985-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3908318485948917611-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-435763198932957255-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3369451923184939827-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6311719007663239021-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6102814254869677871-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7749362362139707610-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2927232938843068473-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8137393275025390926-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-9012383211245122015-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6440193951996253181-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3276515044806883883-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6037142789431212945-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8660600287384779457-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-971361124471047746-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2198026281428568471-358686133",
+                        "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3292256798879564553-358686133"
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1545187532055052821-358686133",
+            "parentId": "",
+            "name": "heart bear animation Walk_Unity",
+            "tag": "Player",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 4,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -104.80000305175781,
+                "y": -18.399999618530275,
+                "z": 52.70000076293945
+            },
+            "localScale": {
+                "x": 2.0,
+                "y": 2.0,
+                "z": 2.0
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1707815812-0",
+            "parentId": "",
+            "name": "Camera",
+            "tag": "MainCamera",
+            "prefabAssetPath": "",
+            "layer": 0,
+            "siblingIndex": 6,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -46.70000076293945,
+                "y": 18.139999389648439,
+                "z": 60.29999923706055
+            },
+            "localScale": {
+                "x": 0.029999999329447748,
+                "y": 0.029999999329447748,
+                "z": 0.029999999329447748
+            },
+            "localRotation": {
+                "x": 0.13257858157157899,
+                "y": 0.8666641712188721,
+                "z": -0.3200730085372925,
+                "w": 0.3589840233325958
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1794316960-0",
+            "parentId": "",
+            "name": "Level",
+            "tag": "Untagged",
+            "prefabAssetPath": "",
+            "layer": 0,
+            "siblingIndex": 3,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 10.399999618530274,
+                "y": 53.0,
+                "z": 37.79999923706055
+            },
+            "localScale": {
+                "x": 4.0,
+                "y": 4.0,
+                "z": 4.0
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": 0.7071068286895752,
+                "z": 0.0,
+                "w": 0.7071068286895752
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2198026281428568471-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6440193951996253181-358686133",
+            "name": "Bip001 L Foot",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.113712839782238,
+                "y": 0.0,
+                "z": -3.814697180359872e-8
+            },
+            "localScale": {
+                "x": 0.9999998807907105,
+                "y": 1.0000001192092896,
+                "z": 0.9999999403953552
+            },
+            "localRotation": {
+                "x": -0.5158525705337524,
+                "y": 0.47845205664634707,
+                "z": -0.10004428029060364,
+                "w": 0.7035416960716248
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2651553612099965803-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7253607288876743985-358686133",
+            "name": "Bip001 Ponytail1Nub",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.45334264636039736,
+                "y": 2.38418573772492e-9,
+                "z": 1.907348590179936e-8
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.7073882222175598,
+                "y": -0.7068251967430115,
+                "z": -9.908368383548805e-7,
+                "w": -9.689830449133297e-7
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2927232938843068473-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8660600287384779457-358686133",
+            "name": "Bip001 R UpperArm",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.09810472279787064,
+                "y": 4.76837147544984e-9,
+                "z": -9.53674295089968e-9
+            },
+            "localScale": {
+                "x": 1.0000001192092896,
+                "y": 1.0,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": -0.38445550203323367,
+                "y": -0.03876207023859024,
+                "z": 0.21193574368953706,
+                "w": 0.8976495265960693
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2979063171874774892-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-4182736914895892187-358686133",
+            "name": "Bip001 Neck",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.156330406665802,
+                "y": -0.000045068263716530055,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -2.439261683265248e-12,
+                "y": -7.276401703393276e-12,
+                "z": -1.7749048512223436e-23,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3276515044806883883-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6629031633023363865-358686133",
+            "name": "Bip001 R Thigh",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 1,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.08683136105537415,
+                "y": -0.07288622856140137,
+                "z": -0.1890544444322586
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.41658124327659609,
+                "y": 0.8971803188323975,
+                "z": 0.09356295317411423,
+                "w": -0.11302019655704498
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3278394201400849935-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8492373352851913081-358686133",
+            "name": "Bip001 HeadNub",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.8992730379104614,
+                "y": -6.556510889765832e-9,
+                "z": 9.53674295089968e-9
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 4.6566123179658805e-10,
+                "y": 0.0,
+                "z": 0.0,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3292256798879564553-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6037142789431212945-358686133",
+            "name": "Bip001 R Foot",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.11371282488107681,
+                "y": 0.0,
+                "z": -9.53674295089968e-9
+            },
+            "localScale": {
+                "x": 0.9999998807907105,
+                "y": 0.9999998807907105,
+                "z": 0.9999998807907105
+            },
+            "localRotation": {
+                "x": 0.07861124724149704,
+                "y": -0.22169455885887147,
+                "z": -0.792824387550354,
+                "w": 0.5622289180755615
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3369451923184939827-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-435763198932957255-358686133",
+            "name": "Bip001 L Forearm",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.1750270277261734,
+                "y": 0.0,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -3.703541473498717e-9,
+                "y": 7.520215561385158e-9,
+                "z": -0.018456293269991876,
+                "w": 0.9998297095298767
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-356813009843659284-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-5703867439445480500-358686133",
+            "name": "Bip001 L Toe0Nub",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.011319761164486409,
+                "y": 0.0,
+                "z": 1.907348590179936e-8
+            },
+            "localScale": {
+                "x": -1.0,
+                "y": -1.0,
+                "z": -1.0
+            },
+            "localRotation": {
+                "x": 2.5821924334407067e-15,
+                "y": -1.7763568394002506e-15,
+                "z": 1.0,
+                "w": -3.1698569042239255e-15
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3908318485948917611-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3369451923184939827-358686133",
+            "name": "Bip001 L Hand",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.17645961046218873,
+                "y": -3.814697180359872e-8,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": -0.7068251967430115,
+                "y": -5.554256610196262e-9,
+                "z": 5.558681070993998e-9,
+                "w": 0.7073882818222046
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-394037246887527245-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6311719007663239021-358686133",
+            "name": "Bip001 Ponytail2Nub",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.45334264636039736,
+                "y": 0.0,
+                "z": 5.7220457705398078e-8
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.7073882818222046,
+                "y": -0.7068251967430115,
+                "z": -0.000001000051724986406,
+                "w": -9.571256214258029e-7
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-4182736914895892187-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6629031633023363865-358686133",
+            "name": "Bip001 Spine1",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 2,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.15633037686347962,
+                "y": -0.00012448191409930587,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -2.439261683265248e-12,
+                "y": -7.276401703393276e-12,
+                "z": -1.7749048512223436e-23,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-435763198932957255-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-971361124471047746-358686133",
+            "name": "Bip001 L UpperArm",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.09810470044612885,
+                "y": -1.19209286886246e-9,
+                "z": -9.53674295089968e-9
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0000001192092896,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -0.14814569056034089,
+                "y": 0.14632786810398103,
+                "z": -0.4245477020740509,
+                "w": 0.8811358213424683
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-4520880962706504151-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1545187532055052821-358686133",
+            "name": "DetectTransform",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 2,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.0,
+                "y": -0.7670000195503235,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0,
+                "w": 1.0
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-5703867439445480500-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2198026281428568471-358686133",
+            "name": "Bip001 L Toe0",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.021700287237763406,
+                "y": 0.027927331626415254,
+                "z": 1.907348590179936e-8
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 3.7440372580022088e-7,
+                "y": 4.917810603188855e-9,
+                "z": -0.7071069478988648,
+                "w": 0.7071066498756409
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-5819915646939685408-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1545187532055052821-358686133",
+            "name": "Bip001",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.008698730729520321,
+                "y": -0.5904373526573181,
+                "z": -3.167255613334419e-8
+            },
+            "localScale": {
+                "x": 0.9999999403953552,
+                "y": 0.9999999403953552,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -0.47314709424972536,
+                "y": 0.5254824757575989,
+                "z": 0.5254824757575989,
+                "w": 0.47314709424972536
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6037142789431212945-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3276515044806883883-358686133",
+            "name": "Bip001 R Calf",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.12328360974788666,
+                "y": 0.0,
+                "z": 9.53674295089968e-9
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0000001192092896,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -3.559348649151417e-10,
+                "y": 6.006744257547325e-8,
+                "z": 0.5012749433517456,
+                "w": 0.8652880787849426
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6102814254869677871-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7749362362139707610-358686133",
+            "name": "Bip001 R Hand",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.17645961046218873,
+                "y": 1.907348590179936e-8,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0000001192092896,
+                "y": 1.0000001192092896,
+                "z": 0.9999999403953552
+            },
+            "localRotation": {
+                "x": 0.7068251967430115,
+                "y": 1.0532515304362278e-8,
+                "z": 1.0540905037714765e-8,
+                "w": 0.7073882818222046
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6311719007663239021-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8492373352851913081-358686133",
+            "name": "Bip001 Ponytail2",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 2,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.6116085648536682,
+                "y": -0.004483961500227451,
+                "z": -0.3810037076473236
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.000000238418579,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": 0.9475059509277344,
+                "y": 0.02097099833190441,
+                "z": 0.3183836042881012,
+                "w": 0.020606379956007005
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6406726367841181488-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-3292256798879564553-358686133",
+            "name": "Bip001 R Toe0",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.02170032449066639,
+                "y": 0.027927340939641,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 0.9999999403953552,
+                "z": 0.9999999403953552
+            },
+            "localRotation": {
+                "x": 1.2081669353847247e-7,
+                "y": -5.001382419322908e-7,
+                "z": -0.7071067094802856,
+                "w": 0.70710688829422
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6440193951996253181-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-9012383211245122015-358686133",
+            "name": "Bip001 L Calf",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.12328360974788666,
+                "y": 2.8610228852699039e-8,
+                "z": 5.7220457705398078e-8
+            },
+            "localScale": {
+                "x": 0.9999999403953552,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 2.3434227003349407e-8,
+                "y": -2.368670948271756e-8,
+                "z": 0.31114012002944949,
+                "w": 0.9503640532493591
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6629031633023363865-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8137393275025390926-358686133",
+            "name": "Bip001 Spine",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.0867733359336853,
+                "y": 0.014493892900645733,
+                "z": -0.00003633618325693533
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0000001192092896,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": 0.14780737459659577,
+                "y": 0.000059533544117584825,
+                "z": -0.00039388833101838827,
+                "w": 0.9890161156654358
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7253607288876743985-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8492373352851913081-358686133",
+            "name": "Bip001 Ponytail1",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 1,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.6116086840629578,
+                "y": -0.00448606675490737,
+                "z": 0.3810037076473236
+            },
+            "localScale": {
+                "x": 1.0000001192092896,
+                "y": 1.0000001192092896,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.9475058913230896,
+                "y": 0.020972751080989839,
+                "z": -0.3183835446834564,
+                "w": -0.02060624584555626
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-7749362362139707610-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2927232938843068473-358686133",
+            "name": "Bip001 R Forearm",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.175026997923851,
+                "y": 0.0,
+                "z": -1.907348590179936e-8
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 2.7501956267883545e-10,
+                "y": 1.4898622779924154e-8,
+                "z": -0.01845625229179859,
+                "w": 0.9998297095298767
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8137393275025390926-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-5819915646939685408-358686133",
+            "name": "Bip001 Pelvis",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 1,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -0.5,
+                "y": 0.5,
+                "z": 0.4999993145465851,
+                "w": 0.5000007152557373
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8492373352851913081-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2979063171874774892-358686133",
+            "name": "Bip001 Head",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -0.056598860770463946,
+                "y": 0.0,
+                "z": -1.19209286886246e-9
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": -0.09795105457305908,
+                "y": -0.0660952627658844,
+                "z": 0.04173149913549423,
+                "w": 0.9921166896820068
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8660600287384779457-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2979063171874774892-358686133",
+            "name": "Bip001 R Clavicle",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 2,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -1.907348590179936e-8,
+                "y": 0.00004550575977191329,
+                "z": -0.1571870595216751
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 0.9999999403953552,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": 0.5153571963310242,
+                "y": 0.000204038544325158,
+                "z": 0.8569753766059876,
+                "w": -0.00034196546766906977
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-8946317474663291665-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-5819915646939685408-358686133",
+            "name": "Bip001 Footsteps",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": -0.17923736572265626
+            },
+            "localScale": {
+                "x": 1.0000001192092896,
+                "y": 1.0000001192092896,
+                "z": 1.0
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": -0.7431444525718689,
+                "w": 0.6691310405731201
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-9012383211245122015-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-6629031633023363865-358686133",
+            "name": "Bip001 L Thigh",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": 0.0867372527718544,
+                "y": 0.045324504375457767,
+                "z": 0.19759929180145265
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": 0.1517019271850586,
+                "y": -0.6352113485336304,
+                "z": 0.7031262516975403,
+                "w": -0.28125885128974917
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-919132149155446097-1913828427",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-1794316960-0",
+            "name": "Ground",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/Resources/Models/BackGroundObjects/Models/plate (1).fbx",
+            "layer": 0,
+            "siblingIndex": 0,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -2.904733657836914,
+                "y": -21.19999885559082,
+                "z": 9.638899803161621
+            },
+            "localScale": {
+                "x": 0.3999999165534973,
+                "y": 0.4000000059604645,
+                "z": 0.3999999165534973
+            },
+            "localRotation": {
+                "x": 0.0,
+                "y": -0.7071068286895752,
+                "z": 0.0,
+                "w": 0.7071068286895752
+            },
+            "renderers": []
+        },
+        {
+            "id": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-971361124471047746-358686133",
+            "parentId": "GlobalObjectId_V1-2-7262df0f55cfc3d48b52e8a57068a8a3-2979063171874774892-358686133",
+            "name": "Bip001 L Clavicle",
+            "tag": "Untagged",
+            "prefabAssetPath": "Assets/heart bear animation Walk_Unity.prefab",
+            "layer": 6,
+            "siblingIndex": 1,
+            "activeSelf": true,
+            "activeInHierarchy": true,
+            "localPosition": {
+                "x": -1.907348590179936e-8,
+                "y": 0.00004463076402316801,
+                "z": 0.1571870595216751
+            },
+            "localScale": {
+                "x": 1.0,
+                "y": 0.9999999403953552,
+                "z": 1.0000001192092896
+            },
+            "localRotation": {
+                "x": -0.5153571963310242,
+                "y": -0.00020635999680962414,
+                "z": 0.8569753766059876,
+                "w": -0.00034044773201458156
+            },
+            "renderers": []
+        }
+    ]
+}

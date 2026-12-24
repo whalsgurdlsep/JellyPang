@@ -1,0 +1,115 @@
+{
+  "sources": {
+    "webHost": {
+      "repo": "JellyPang",
+      "commit": "df08f80cc31c0a68627747ff7445bf8b2122f4b7",
+      "file": "JellyGameWeb-main/public/mp/jelly-host-engine.js"
+    },
+    "webScenes": [
+      "WorldPlaySceneBase.ts",
+      "SurvivalScene.ts",
+      "EatBattleScene.ts"
+    ]
+  },
+  "classic": {
+    "source": [
+      "_handleCleared",
+      "_finishMatchByTimeout",
+      "_getSortedPlayers"
+    ],
+    "targetColor": "Red",
+    "targetScaleLevel": 1,
+    "expected": [
+      "keyboard",
+      "recorded"
+    ],
+    "cpp": "ClassicHostReplayTest"
+  },
+  "eat_battle": {
+    "source": [
+      "_processEatBattleCollisions",
+      "_transitionToPlaying",
+      "applyMode2InverseSpeed"
+    ],
+    "scale": 2,
+    "ratio": 1.12,
+    "kill": 500,
+    "respawnMs": 3000,
+    "shieldMs": 3500,
+    "speedAt10": 0.7961783439490446,
+    "cpp": "ModeRulesTest/Battle",
+    "startShieldMs": 3000,
+    "minimumRadius": 2.6,
+    "radiusFactor": 0.58
+  },
+  "survival": {
+    "source": [
+      "computeSurvivalPattern",
+      "_processSurvivalTick",
+      "_tryConsumeSurvivalJelly",
+      "_applySurvivalFall"
+    ],
+    "tiers": [
+      [
+        5000,
+        1600,
+        6
+      ],
+      [
+        3800,
+        1350,
+        8
+      ],
+      [
+        2800,
+        1100,
+        10
+      ],
+      [
+        2000,
+        900,
+        12
+      ],
+      [
+        1400,
+        750,
+        14
+      ]
+    ],
+    "pickupCount": 2,
+    "level": 2,
+    "points": 200,
+    "fallY": -12.5,
+    "cpp": "ModeRulesTest/Survival"
+  },
+  "color_paint": {
+    "source": [
+      "_processColorPaintTick",
+      "_getSortedPlayers"
+    ],
+    "radius": 3.3,
+    "height": 4.5,
+    "points": 100,
+    "cpp": "ModeRulesTest/Paint"
+  },
+  "bump": {
+    "source": [
+      "_tryCreatePlayerBumpEvent",
+      "_processPlayerBumpCollisions"
+    ],
+    "graceMs": 1000,
+    "cooldownMs": 460,
+    "standard": {
+      "speed": 19.5,
+      "hop": 5.6,
+      "stunMs": 220,
+      "decay": 7.2
+    },
+    "survival": {
+      "speed": 15,
+      "hop": 4.8,
+      "stunMs": 200,
+      "decay": 7.8
+    }
+  }
+}

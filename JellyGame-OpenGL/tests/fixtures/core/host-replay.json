@@ -1,0 +1,69 @@
+{
+  "config": {
+    "version": 1,
+    "matchId": "classic-1",
+    "type": "match_config",
+    "mapVersion": "stage9",
+    "rulesVersion": "classic-1",
+    "mode": "classic",
+    "seed": 47,
+    "targetType": 0,
+    "targetLevel": 4,
+    "limitSeconds": 150,
+    "fixedSeconds": 0.019999992102384567
+  },
+  "recorded": [
+    {
+      "tick": 1,
+      "input": {
+        "version": 1,
+        "matchId": "classic-1",
+        "type": "player_input",
+        "sequence": 1,
+        "moveX": 0,
+        "moveY": 0,
+        "jumpPressed": false,
+        "jumpId": 0
+      }
+    },
+    {
+      "tick": 100,
+      "input": {
+        "version": 1,
+        "matchId": "classic-1",
+        "type": "player_input",
+        "sequence": 2,
+        "moveX": 0,
+        "moveY": -1,
+        "jumpPressed": false,
+        "jumpId": 0
+      }
+    },
+    {
+      "tick": 112,
+      "input": {
+        "version": 1,
+        "matchId": "classic-1",
+        "type": "player_input",
+        "sequence": 3,
+        "moveX": 0,
+        "moveY": 0,
+        "jumpPressed": false,
+        "jumpId": 0
+      }
+    },
+    {
+      "tick": 125,
+      "input": {
+        "version": 1,
+        "matchId": "classic-1",
+        "type": "player_input",
+        "sequence": 4,
+        "moveX": 0,
+        "moveY": 0,
+        "jumpPressed": true,
+        "jumpId": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,178 @@
+{
+    "schemaVersion": 1,
+    "sceneGuid": "7262df0f55cfc3d48b52e8a57068a8a3",
+    "assets": [
+        {
+            "id": "0871bc7c765238a49b52245945d9fe84:2100000",
+            "guid": "0871bc7c765238a49b52245945d9fe84",
+            "localFileId": "2100000",
+            "name": "매테리얼",
+            "type": "Material",
+            "path": "Assets/Resources/Models/CookieGround/매테리얼.mat",
+            "sha256": "dcdfc805ec355a087c0a0189791bdafb50218d7f0f9e7acd550e935bb1b786f5",
+            "shaderId": "933532a4fcc9baf4fa0491de14d08ed7:4800000",
+            "textures": [
+                {
+                    "property": "_BaseMap",
+                    "textureId": "65b4571bf44cd7448bdbbabe99d75503:2800000",
+                    "scale": {
+                        "x": 1.0,
+                        "y": 1.0
+                    },
+                    "offset": {
+                        "x": 0.0,
+                        "y": 0.0
+                    }
+                },
+                {
+                    "property": "_BumpMap",
+                    "textureId": "a0483514f1eb4d04681ec753da728834:2800000",
+                    "scale": {
+                        "x": 1.0,
+                        "y": 1.0
+                    },
+                    "offset": {
+                        "x": 0.0,
+                        "y": 0.0
+                    }
+                },
+                {
+                    "property": "_MainTex",
+                    "textureId": "65b4571bf44cd7448bdbbabe99d75503:2800000",
+                    "scale": {
+                        "x": 1.0,
+                        "y": 1.0
+                    },
+                    "offset": {
+                        "x": 0.0,
+                        "y": 0.0
+                    }
+                },
+                {
+                    "property": "_MetallicGlossMap",
+                    "textureId": "7308520b85b8eb2419eed10b6a1032e0:2800000",
+                    "scale": {
+                        "x": 1.0,
+                        "y": 1.0
+                    },
+                    "offset": {
+                        "x": 0.0,
+                        "y": 0.0
+                    }
+                }
+            ]
+        },
+        {
+            "id": "4726382e0671ca9459377fd501903c01:-4434520673447221641",
+            "guid": "4726382e0671ca9459377fd501903c01",
+            "localFileId": "-4434520673447221641",
+            "name": "cookie_high",
+            "type": "Mesh",
+            "path": "Assets/Resources/Models/CookieGround/cookie.fbx",
+            "sha256": "c780a29c88d98c7f5a69924fe5c0fdb4b38255b41cea351162f1e38abb5236a8",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "4ba7122cc6f32a24fa245a6d76e4dd12:-3292925553009838691",
+            "guid": "4ba7122cc6f32a24fa245a6d76e4dd12",
+            "localFileId": "-3292925553009838691",
+            "name": "Object001",
+            "type": "Mesh",
+            "path": "Assets/Resources/Models/BearJelly/heart bear animation Walk_Unity.fbx",
+            "sha256": "b104cbeebba69a53b7fa56c15e659660328832ecfbdfde85e67fd947dd0d7339",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "501d12caffc99a746a9542aecca62c52:2800000",
+            "guid": "501d12caffc99a746a9542aecca62c52",
+            "localFileId": "2800000",
+            "name": "heart_bear_UMesh_BaseMap_GreyA",
+            "type": "Texture2D",
+            "path": "Assets/Prefabs/PlayerJellies/Textures/heart_bear_UMesh_BaseMap_GreyA.png",
+            "sha256": "e9ecd41ba1fbe6f3e3f576dd383215d4a3960d5417ef099bab95ad8ec5c07035",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "65b4571bf44cd7448bdbbabe99d75503:2800000",
+            "guid": "65b4571bf44cd7448bdbbabe99d75503",
+            "localFileId": "2800000",
+            "name": "c_low__AlbedoTransparency",
+            "type": "Texture2D",
+            "path": "Assets/Resources/Models/CookieGround/Textures/c_low__AlbedoTransparency.png",
+            "sha256": "4d0e8d393df983333ca6f84173c297b9ae4b9640a24fdb8b8307d6574281d28a",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "7308520b85b8eb2419eed10b6a1032e0:2800000",
+            "guid": "7308520b85b8eb2419eed10b6a1032e0",
+            "localFileId": "2800000",
+            "name": "c_low__MetallicSmoothness",
+            "type": "Texture2D",
+            "path": "Assets/Resources/Models/CookieGround/Textures/c_low__MetallicSmoothness.png",
+            "sha256": "feeb444500fadc199d31938ff4aa9b099f683843be737b384f38c6b38e85db64",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "933532a4fcc9baf4fa0491de14d08ed7:4800000",
+            "guid": "933532a4fcc9baf4fa0491de14d08ed7",
+            "localFileId": "4800000",
+            "name": "Universal Render Pipeline/Lit",
+            "type": "Shader",
+            "path": "Packages/com.unity.render-pipelines.universal/Shaders/Lit.shader",
+            "sha256": "dd9a625d92079fb8f923f4085747f5de524cdf1dd6fe52767aee0bbbac5792fc",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "a0483514f1eb4d04681ec753da728834:2800000",
+            "guid": "a0483514f1eb4d04681ec753da728834",
+            "localFileId": "2800000",
+            "name": "c_low__Normal",
+            "type": "Texture2D",
+            "path": "Assets/Resources/Models/CookieGround/Textures/c_low__Normal.png",
+            "sha256": "5ecc0cffa1d872a31c6eb7bf19496257ad145945c4c48176b27409e9434c4911",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "b30ebdea091ac61419177b88f82f6f1b:-6465566751694194690",
+            "guid": "b30ebdea091ac61419177b88f82f6f1b",
+            "localFileId": "-6465566751694194690",
+            "name": "Shader Graphs/Unlit_Heartbear",
+            "type": "Shader",
+            "path": "Assets/Prefabs/PlayerJellies/Materials/Unlit_Heartbear.shadergraph",
+            "sha256": "8965231d7c79631bac884ffa564c6f5d111647f4f61114d112b2e3ab53437090",
+            "shaderId": "",
+            "textures": []
+        },
+        {
+            "id": "d731e2cee3b51214ba2f103599931091:2100000",
+            "guid": "d731e2cee3b51214ba2f103599931091",
+            "localFileId": "2100000",
+            "name": "Unlit_Heartbear_Temp",
+            "type": "Material",
+            "path": "Assets/Prefabs/PlayerJellies/Materials/Unlit/Unlit_Heartbear_Temp.mat",
+            "sha256": "05e96497316515aaa0784f6490f364e36ccf4be1d3fcc3894b5b6cf352212c42",
+            "shaderId": "b30ebdea091ac61419177b88f82f6f1b:-6465566751694194690",
+            "textures": [
+                {
+                    "property": "_BaseMap",
+                    "textureId": "501d12caffc99a746a9542aecca62c52:2800000",
+                    "scale": {
+                        "x": 1.0,
+                        "y": 1.0
+                    },
+                    "offset": {
+                        "x": 0.0,
+                        "y": 0.0
+                    }
+                }
+            ]
+        }
+    ]
+}

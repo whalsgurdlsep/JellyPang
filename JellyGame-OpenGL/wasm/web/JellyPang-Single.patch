@@ -1,0 +1,579 @@
+diff --git a/JellyGameWeb-main/public/mp/jelly-mp-bridge.css b/JellyGameWeb-main/public/mp/jelly-mp-bridge.css
+--- a/JellyGameWeb-main/public/mp/jelly-mp-bridge.css
++++ b/JellyGameWeb-main/public/mp/jelly-mp-bridge.css
+@@ -1052,3 +1052,18 @@
+     width: 272px;
+   }
+ }
++
++#single-switch {
++  position: fixed;
++  top: max(12px, env(safe-area-inset-top));
++  left: 50%;
++  transform: translateX(-50%);
++  z-index: 200;
++  border: 1px solid #ffd78b;
++  border-radius: 20px;
++  padding: 10px 18px;
++  color: #fff6dd;
++  background: #542632;
++  font: 700 15px system-ui, sans-serif;
++  cursor: pointer;
++}
+diff --git a/JellyGameWeb-main/public/mp/jelly-mp-bridge.js b/JellyGameWeb-main/public/mp/jelly-mp-bridge.js
+--- a/JellyGameWeb-main/public/mp/jelly-mp-bridge.js
++++ b/JellyGameWeb-main/public/mp/jelly-mp-bridge.js
+@@ -1679,6 +1679,28 @@
+ 
+     const root = document.createElement('div');
+     root.id = 'mp-root';
++    let offline = new URLSearchParams(location.search).get('single') === 'wasm';
++    const modeButton = offline ? document.createElement('button') : null;
++    if (modeButton) {
++      root.style.display = 'none';
++      modeButton.id = 'single-switch';
++      modeButton.hidden = true;
++      modeButton.textContent = '멀티플레이로 전환';
++      modeButton.onclick = () => {
++        if (state.connected || state.inStageFlow || !window.__jellyDebug?.setSingleMode?.(!offline)) return;
++        offline = !offline;
++        root.style.display = offline ? 'none' : '';
++        modeButton.textContent = offline ? '멀티플레이로 전환' : '싱글플레이로 전환';
++        modeButton.blur();
++        if (!offline) {
++          state.lobbyOpen = true;
++          void syncServerTimeViaApi();
++          void refreshRoomsFromApi();
++          updateUiChrome();
++        }
++      };
++      document.body.appendChild(modeButton);
++    }
+     root.innerHTML = `
+       <div id="mp-match-hud" class="mp-match-hud hidden">
+         <span id="mp-mode-chip" class="mp-mode-chip">🧸 클래식</span>
+@@ -2966,6 +2988,7 @@
+     }
+ 
+     async function syncServerTimeViaApi() {
++      if (offline) return;
+       try {
+         const t0 = performance.now();
+         const res = await fetch('/api/time');
+@@ -2977,6 +3000,7 @@
+     }
+ 
+     async function refreshRoomsFromApi() {
++      if (offline) return;
+       try {
+         const res = await fetch('/api/rooms');
+         if (!res.ok) return;
+@@ -4502,6 +4526,15 @@
+     }
+ 
+     function tick(nowMs) {
++      if (modeButton) {
++        const screen = window.__jellyDebug?.getScreen?.();
++        modeButton.hidden = screen !== 0 && screen !== 2;
++        if (offline) {
++          prevLoopMs = nowMs;
++          requestAnimationFrame(tick);
++          return;
++        }
++      }
+       const dt = Math.min(0.1, Math.max(0.001, (nowMs - prevLoopMs) / 1000));
+       prevLoopMs = nowMs;
+ 
+diff --git a/JellyGameWeb-main/src/engine/Game.ts b/JellyGameWeb-main/src/engine/Game.ts
+--- a/JellyGameWeb-main/src/engine/Game.ts
++++ b/JellyGameWeb-main/src/engine/Game.ts
+@@ -162,6 +162,10 @@
+   placePlayer(position: Vec3): void {
+     this.world.placePlayer(position);
+     this.motor = this.makeMotor(position);
++    this.resetCameraAt(position);
++  }
++
++  resetCameraAt(position: Vec3): void {
+     this.cameraPosition = {
+       x: position.x + this.cameraOffset.x,
+       y: position.y + this.cameraOffset.y,
+@@ -213,8 +217,7 @@
+     this.placePlayer(worldVector(this.scene.spawn));
+   }
+ 
+-  private updateCamera(seconds: number): void {
+-    const pp = this.world.playerPosition();
++  updateCamera(seconds: number, pp: Vec3 = this.world.playerPosition()): void {
+     const dest = { x: pp.x + this.cameraOffset.x, y: pp.y + this.cameraOffset.y, z: pp.z + this.cameraOffset.z };
+     const chX = this.cameraPosition.x - dest.x;
+     const chY = this.cameraPosition.y - dest.y;
+diff --git a/JellyGameWeb-main/src/engine/SingleWorld.ts b/JellyGameWeb-main/src/engine/SingleWorld.ts
+new file mode 100644
+--- /dev/null
++++ b/JellyGameWeb-main/src/engine/SingleWorld.ts
+@@ -0,0 +1,124 @@
++import type { Game, GameInput } from './Game.ts';
++import { mat4Identity } from './Math3D.ts';
++import type { MoveMode, Status } from './Rules.ts';
++
++type Player = Omit<Status, 'systemColor' | 'renderedColor' | 'judgedColor'> & {
++  systemColor: number[];
++  renderedColor: number[];
++  judgedColor: number[];
++  position: number[];
++  rotation: number[];
++  motion: MoveMode;
++  goalReached: boolean;
++  scaleBlending: boolean;
++  steppingMilk: boolean;
++};
++
++interface Frame {
++  fixedSeconds?: number;
++  events: { eventId: number; kind: string }[];
++  snapshot: {
++    tick: number;
++    players: Player[];
++    hidden: string[];
++    pudding: Record<string, number>;
++    bodies: Record<string, number[]>;
++    rotors: Record<string, number[]>;
++    jellies: {
++      id: string;
++      position: number[];
++      rotation: number[];
++      visualTemplate: number;
++      walkTime: number;
++      walking: boolean;
++    }[];
++  };
++}
++
++interface Client {
++  start(seed: number): Promise<boolean>;
++  stop(): void;
++  pause(): void;
++  advance(seconds: number, input: { x: number; y: number; jump: boolean; help: boolean }): void;
++}
++
++const vector = ([x, y, z]: number[]) => ({ x, y, z });
++const rotation = ([x, y, z, w]: number[]) => ({ x, y, z, w });
++const color = ([r, g, b]: number[]) => ({ r, g, b });
++
++// The renderer already consumes world-space coordinates and column-major matrices.
++function decode(snapshot: Frame['snapshot'], ids: Map<string, number>) {
++  const player = snapshot.players[0];
++  const status: Status = {
++    ...player,
++    systemColor: color(player.systemColor),
++    renderedColor: color(player.renderedColor),
++    judgedColor: color(player.judgedColor),
++  };
++  const hidden = new Set(snapshot.hidden);
++  const jellies = snapshot.jellies.map(j => {
++    const id = ids.get(j.id) ?? -1;
++    if (id < 0 && j.visualTemplate < 0) throw new Error('Unknown model ' + j.id);
++    return { ...j, id, position: vector(j.position), rotation: rotation(j.rotation), isConsumed: () => false };
++  });
++  return {
++    tick: snapshot.tick, status, player,
++    position: vector(player.position),
++    rotation: rotation(player.rotation),
++    physics: {
++      rendererHidden: (id: string) => hidden.has(id),
++      bodyTransform: (id: string) => snapshot.bodies[id] ? new Float32Array(snapshot.bodies[id]) : mat4Identity(),
++      rotorTransform: (id: string) => snapshot.rotors[id] ? new Float32Array(snapshot.rotors[id]) : mat4Identity(),
++      puddingTime: (id: string) => snapshot.pudding[id] ?? null,
++      getJellies: () => jellies,
++    },
++  };
++}
++
++export class SingleWorld {
++  view?: ReturnType<typeof decode>;
++  jumps = 0;
++  absorbed = 0;
++  private client?: Client;
++  private stopped = false;
++  private fixedSeconds = 0;
++  private lastEvent = 0;
++
++  async start(seed: number, ids: Map<string, number>, camera: Game,
++              report: (kind: string) => void, fail: (error: Error) => void): Promise<boolean> {
++    const url = new URL('wasm-single/SingleClient.mjs', document.baseURI);
++    const { SingleClient } = await import(/* @vite-ignore */ url.href);
++    if (this.stopped) return false;
++    const client: Client = new SingleClient((frame: Frame) => {
++      const previous = this.view?.tick ?? 0;
++      this.view = decode(frame.snapshot, ids);
++      if (frame.fixedSeconds) {
++        this.fixedSeconds = frame.fixedSeconds;
++        camera.resetCameraAt(this.view.position);
++      } else {
++        camera.updateCamera((this.view.tick - previous) * this.fixedSeconds, this.view.position);
++      }
++      for (const event of frame.events) {
++        if (event.eventId <= this.lastEvent) continue;
++        this.lastEvent = event.eventId;
++        if (event.kind === 'Jump') this.jumps++;
++        if (event.kind === 'JellyAbsorbed') this.absorbed++;
++        report(event.kind);
++      }
++    }, fail);
++    this.client = client;
++    return client.start(seed);
++  }
++
++  advance(seconds: number, input: GameInput, help: boolean): void {
++    this.client?.advance(seconds, { ...input.axes, jump: input.jump, help });
++  }
++
++  pause(): void { this.client?.pause(); }
++
++  stop(): void {
++    this.stopped = true;
++    this.client?.stop();
++    this.view = undefined;
++  }
++}
+diff --git a/JellyGameWeb-main/src/main.ts b/JellyGameWeb-main/src/main.ts
+--- a/JellyGameWeb-main/src/main.ts
++++ b/JellyGameWeb-main/src/main.ts
+@@ -1,3 +1,4 @@
++import { SingleWorld } from './engine/SingleWorld.ts';
+ import './style.css';
+ import { AudioEngine } from './engine/AudioEngine.ts';
+ import { ContentLoader } from './engine/ContentLoader.ts';
+@@ -506,29 +507,24 @@
+     pointerDown = false;
+   });
+ 
+-  const handleSuspend = () => {
+-    const hidden = document.hidden;
+-    if (hidden) {
+-      heldKeys.clear();
+-      pressedKeys.clear();
+-      lastHorizDir = 0;
+-      lastVertDir = 0;
+-      pointerDown = false;
+-      mobileControls.reset();
+-      ui.resetInput();
+-    }
+-    audio.setSuspended(hidden);
+-  };
+-  document.addEventListener('visibilitychange', handleSuspend);
+-  window.addEventListener('blur', () => {
++  const clearGameInput = () => {
+     heldKeys.clear();
+     pressedKeys.clear();
++    pointerJustPressed = false;
+     lastHorizDir = 0;
+     lastVertDir = 0;
+     pointerDown = false;
+     mobileControls.reset();
+     ui.resetInput();
+-  });
++    sceneContext.single?.pause();
++  };
++  const handleSuspend = () => {
++    const hidden = document.hidden;
++    if (hidden) clearGameInput();
++    audio.setSuspended(hidden);
++  };
++  document.addEventListener('visibilitychange', handleSuspend);
++  window.addEventListener('blur', clearGameInput);
+ 
+   let orthographic = scene.visual.orthographic ?? true;
+   let previewLens = false;
+@@ -619,6 +615,35 @@
+     s === Screen.Help ||
+     s === Screen.GameMenu;
+ 
++  let enableSingle = new URLSearchParams(location.search).get('single') === 'wasm';
++  const jellyIds = new Map(scene.jellies.map((jelly, index) => [jelly.id, index]));
++  const setSingleLoading = (loading: boolean) => {
++    if (contextLost) return;
++    if (loading) bootStatus.textContent = '싱글플레이 준비 중…';
++    bootBar.parentElement?.classList.toggle('hidden', loading);
++    bootOverlay.classList.toggle('hidden', !loading);
++  };
++  const stopSingle = () => {
++    if (!sceneContext.single) return;
++    if (restarting) setSingleLoading(false);
++    sceneContext.single.stop();
++    sceneContext.single = undefined;
++    restarting = sceneContext.isRestarting = false;
++    audio.setFootsteps(false, false);
++    clearGameInput();
++    game.resetCameraAt(game.getPlayer().getPosition());
++  };
++  const singleError = (error: Error) => {
++    console.error(error);
++    audio.setFootsteps(false, false);
++    bootOverlay.classList.remove('hidden');
++    bootStatus.textContent = '싱글플레이 WASM 오류. 새로고침 후 다시 시도해 주세요.';
++    bootRetry?.classList.remove('hidden');
++  };
++  // During startup the TypeScript world still contains the last multiplayer HUD.
++  const currentStatus = () => sceneContext.single
++    ? sceneContext.single.view?.status ?? null
++    : game.getSession().getState();
+   const sceneManager = new SceneManager(sceneContext);
+   let postRenderHook: (() => void) | null = null;
+   let backgroundTickHook: ((dt: number) => void) | null = null;
+@@ -639,7 +664,7 @@
+     ui.setViewportScale(canvasScale);
+ 
+     // Advance UI loading transition if user tabbed out right after pressing START
+-    const gState = game.getSession().getState();
++    const gState = currentStatus();
+     const command = ui.update(
+       {
+         point: { x: 0, y: 0 },
+@@ -650,7 +675,7 @@
+         focused: false,
+       },
+       rawSeconds,
+-      gState.outcome === Outcome.Failing
++      gState?.outcome === Outcome.Failing
+     );
+ 
+     sceneManager.stepSimulationOnly({
+@@ -738,8 +763,10 @@
+       focused: document.hasFocus(),
+     };
+ 
+-    const gState = game.getSession().getState();
+-    const command = ui.update(screenInput, rawSeconds, gState.outcome === Outcome.Failing);
++    const gState = currentStatus();
++    const command = gState
++      ? ui.update(screenInput, rawSeconds, gState.outcome === Outcome.Failing)
++      : Command.None;
+     const menuOpen = isMenuOverlayScreen(ui.getScreen());
+     canvas.classList.toggle('menu-overlay-active', menuOpen);
+     if (resPanel) {
+@@ -748,11 +775,27 @@
+       if (showRes) syncResolutionUi();
+     }
+ 
++    if (!ui.hasWorld()) stopSingle();
+     if (command === Command.Restart && !restarting) {
++      stopSingle();
+       restarting = true;
+       sceneContext.isRestarting = true;
+       seed = (seed + 1) >>> 0;
+-      void game.restart(seed).then(() => {
++      const single = enableSingle && !sceneContext.mp.connected ? new SingleWorld() : undefined;
++      sceneContext.single = single;
++      if (single) {
++        clearGameInput();
++        setSingleLoading(true);
++      }
++      const ready = single
++        ? single.start(seed, jellyIds, game, event => ui.handleEvent(event), singleError)
++        : game.restart(seed).then(() => true);
++      void ready.then(started => {
++        if (!started || sceneContext.single !== single) return;
++        if (single) {
++          clearGameInput();
++          setSingleLoading(false);
++        }
+         renderer.resetCamera();
+         const resetVerts = playerVisual.reset();
+         playerDynamicMesh.updateVertices(resetVerts);
+@@ -783,6 +826,9 @@
+           applyPendingRejoinRestore(sceneContext);
+           renderer.resetCamera();
+         }
++      }).catch(error => {
++        if (single && sceneContext.single === single) singleError(error);
++        else if (!single) throw error;
+       });
+     } else if (command === Command.Title) {
+       renderer.resetCamera();
+@@ -847,10 +893,24 @@
+   (window as unknown as Record<string, unknown>).__jellyDebug = {
+     getScreen: () => ui.getScreen(),
+     isRestarting: () => restarting,
+-    getStatus: () => game.getSession().getState(),
+-    getPlayerPos: () => game.getPlayer().getPosition(),
++    setSingleMode: (active: boolean) => {
++      if (ui.hasWorld() || sceneContext.mp.connected || restarting) return false;
++      clearGameInput();
++      enableSingle = active;
++      return true;
++    },
++    getStatus: currentStatus,
++    getSingle: () => {
++      const world = sceneContext.single;
++      return world ? { tick: world.view?.tick, jumps: world.jumps, absorbed: world.absorbed } : null;
++    },
++    getPlayerPos: () => sceneContext.single
++      ? sceneContext.single.view?.position ?? null
++      : game.getPlayer().getPosition(),
+     getPlayerVisual: () => playerVisual.getDebugState(),
+-    isSteppingMilk: () => game.getPhysics().isSteppingMilk(),
++    isSteppingMilk: () => sceneContext.single
++      ? sceneContext.single.view?.player.steppingMilk ?? false
++      : game.getPhysics().isSteppingMilk(),
+     getStats: () => renderer.getStats(),
+     getUploadStats: () => renderer.getUploadStats(),
+     getProfilerSnapshot: () => profiler.getSnapshot(),
+@@ -904,6 +964,7 @@
+     getActiveScene: () => sceneManager.getActiveSceneId(),
+     getSceneList: () => sceneManager.listScenes(),
+     syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => {
++      if (mp.connected) stopSingle();
+       sceneManager.syncMultiplayer(mp);
+       // If match starts or world resets while tab is hidden, initialize scene & physics immediately
+       if (
+diff --git a/JellyGameWeb-main/src/scenes/ClassicScene.ts b/JellyGameWeb-main/src/scenes/ClassicScene.ts
+--- a/JellyGameWeb-main/src/scenes/ClassicScene.ts
++++ b/JellyGameWeb-main/src/scenes/ClassicScene.ts
+@@ -13,7 +13,7 @@
+   onEnter(ctx: SceneContext, prevSceneId: SceneId | null): void {
+     if (ctx.mp.connected) {
+       syncWorldMatchAndJellies(ctx, true);
+-    } else if (prevSceneId !== null) {
++    } else if (!ctx.single && prevSceneId !== null) {
+       ctx.game.getSession().resetBearForMatch();
+     }
+   }
+@@ -28,7 +28,7 @@
+ 
+   update(ctx: SceneContext, input: SceneFrameInput): SceneFrameTiming {
+     syncServerClock(ctx, true);
+-    syncWorldMatchAndJellies(ctx, true);
++    if (!ctx.single) syncWorldMatchAndJellies(ctx, true);
+     const cpuGameMs = stepPlayWorld(ctx, input, {
+       allowControl: true,
+       allowResultScreen: true,
+diff --git a/JellyGameWeb-main/src/scenes/WorldPlaySceneBase.ts b/JellyGameWeb-main/src/scenes/WorldPlaySceneBase.ts
+--- a/JellyGameWeb-main/src/scenes/WorldPlaySceneBase.ts
++++ b/JellyGameWeb-main/src/scenes/WorldPlaySceneBase.ts
+@@ -271,7 +271,12 @@
+   const input = buildPlayInput(ctx, frameInput, effectiveAllowControl);
+ 
+   ctx.game.setPaused(!ctx.ui.playsGame() && !helpOpen);
+-  if (ctx.ui.hasWorld() && !frameInput.restarting && !opts.suspendAdvance) {
++  const run = ctx.ui.hasWorld() && !frameInput.restarting && !opts.suspendAdvance;
++  if (ctx.single) {
++    if (!ctx.single.view || !run || ctx.game.isPaused()) ctx.single.pause();
++    else ctx.single.advance(frameInput.rawSeconds, input, helpOpen);
++    if (!ctx.single.view) return performance.now() - tStart;
++  } else if (run) {
+     ctx.game.advance(
+       frameInput.command === Command.Restart ? 0 : frameInput.rawSeconds,
+       input,
+@@ -282,7 +287,7 @@
+     }
+   }
+ 
+-  const status = ctx.game.getSession().getState();
++  const status = ctx.single?.view?.status ?? ctx.game.getSession().getState();
+   if (
+     opts.allowResultScreen &&
+     !frameInput.restarting &&
+@@ -297,8 +302,8 @@
+     ctx.ui.playsGame() &&
+       opts.allowControl &&
+       status.outcome === Outcome.Playing &&
+-      ctx.game.getPlayer().getMode() === MoveMode.Move,
+-    ctx.game.getPhysics().isSteppingMilk()
++      (ctx.single?.view?.player.motion ?? ctx.game.getPlayer().getMode()) === MoveMode.Move,
++    ctx.single?.view?.player.steppingMilk ?? ctx.game.getPhysics().isSteppingMilk()
+   );
+ 
+   const delta =
+@@ -312,7 +317,7 @@
+ export function renderUiOnly(ctx: SceneContext, frameInput: SceneFrameInput): number {
+   ctx.cameraState.valid = false;
+   const tSub = performance.now();
+-  const status = ctx.game.getSession().getState();
++  const status = ctx.single?.view?.status ?? ctx.game.getSession().getState();
+   ctx.renderer.beginGpuTimer();
+   ctx.renderer.clearScreen(frameInput.width, frameInput.height);
+   const sprites = ctx.ui.draw(
+@@ -343,9 +348,14 @@
+   frameInput: SceneFrameInput,
+   opts: { hideOriginalJellies: boolean; playerColorOverride?: RgbColor | null }
+ ): { cpuClothMs: number; cpuSubmitMs: number } {
++  const local = ctx.single?.view;
++  if (ctx.single && !local) {
++    ctx.cameraState.valid = false;
++    return { cpuClothMs: 0, cpuSubmitMs: 0 };
++  }
+   const { width, height, renderWidth, renderHeight, canvasScale, orthographic, previewLens } =
+     frameInput;
+-  const status = ctx.game.getSession().getState();
++  const status = ctx.single?.view?.status ?? ctx.game.getSession().getState();
+   const delta =
+     ctx.game.isPaused() || status.outcome !== Outcome.Playing
+       ? 0
+@@ -354,9 +364,9 @@
+   const tCloth = performance.now();
+   const aspect = width / height;
+   const size = status.cameraSize;
+-  const playerPos = ctx.game.getPlayer().getPosition();
++  const playerPos = local?.position ?? ctx.game.getPlayer().getPosition();
+   const cameraPos = ctx.game.getCameraPosition();
+-  const playerRot = ctx.game.getPlayer().getRotation();
++  const playerRot = local?.rotation ?? ctx.game.getPlayer().getRotation();
+   const camRot = convertRotation(ctx.game.getCameraRotation());
+   const view = mat4Invert(makeTransform(cameraPos, camRot, { x: 1, y: 1, z: 1 }));
+   const projection = orthographic
+@@ -379,7 +389,7 @@
+   ctx.cameraState.valid = true;
+ 
+   const items: RenderItem[] = [];
+-  const physics = ctx.game.getPhysics();
++  const physics = local?.physics ?? ctx.game.getPhysics();
+ 
+   for (const item of ctx.terrain) {
+     if (physics.rendererHidden(item.id)) continue;
+@@ -450,13 +460,13 @@
+     activePlayerMesh = ctx.syncMeshCache.get(ctx.failureFrames[idx]) ?? ctx.playerDynamicMesh;
+   } else {
+     const verts = ctx.playerVisual.update(
+-      ctx.game.getPlayer().getMode(),
++      (ctx.single?.view?.player.motion ?? ctx.game.getPlayer().getMode()),
+       delta,
+       pModel,
+       ctx.gravity,
+-      ctx.game.getSession().isScaleBlending(),
++      local?.player.scaleBlending ?? ctx.game.getSession().isScaleBlending(),
+       ctx.game.isPaused(),
+-      ctx.game.getPlayer().getJumpCount()
++      ctx.single?.jumps ?? ctx.game.getPlayer().getJumpCount()
+     );
+     if (verts) ctx.playerDynamicMesh.updateVertices(verts);
+   }
+@@ -552,9 +562,9 @@
+     renderHeight
+   );
+ 
+-  const goalReached =
++  const goalReached = local?.player.goalReached ?? (
+     ctx.game.getSession().classify(status.systemColor) === status.targetType &&
+-    status.level === status.targetLevel;
++    status.level === status.targetLevel);
+   const sprites = ctx.ui.draw(status, goalReached, viewProjection, playerPos, canvasScale);
+   ctx.renderer.drawSprites(sprites, canvasScale, width, height, false);
+   ctx.renderer.endGpuTimer();
+diff --git a/JellyGameWeb-main/src/scenes/types.ts b/JellyGameWeb-main/src/scenes/types.ts
+--- a/JellyGameWeb-main/src/scenes/types.ts
++++ b/JellyGameWeb-main/src/scenes/types.ts
+@@ -1,3 +1,4 @@
++import type { SingleWorld } from '../engine/SingleWorld.ts';
+ import type { AudioEngine } from '../engine/AudioEngine.ts';
+ import type { Game } from '../engine/Game.ts';
+ import type { Mat4, Vec2, Vec3 } from '../engine/Math3D.ts';
+@@ -213,6 +214,7 @@
+ }
+ 
+ export interface SceneContext {
++  single?: SingleWorld;
+   game: Game;
+   renderer: WebGLRenderer;
+   ui: UiFlow;

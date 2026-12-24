@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>JellyGame Windows·Android 렌더링 파이프라인</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --page: light-dark(#f4f6f9, #111820);
+            --surface: light-dark(#fff, #19232e);
+            --text: light-dark(#162436, #edf1f7);
+            --muted: light-dark(#43566d, #b6c5d7);
+            --border: light-dark(#d6deea, #374a5d);
+            --line: light-dark(#68798d, #9dafc3);
+            --row-gap: 24px;
+            --branch-width: 16px;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: var(--page);
+            color: var(--text);
+            font: 16px/1.55 system-ui, "Malgun Gothic", sans-serif;
+        }
+
+        main {
+            max-width: 1200px;
+            margin-inline: auto;
+            padding: clamp(16px, 4vw, 48px);
+        }
+
+        h1, h2, h3, p { margin: 0; }
+        h1 { font-size: clamp(1.5rem, 4vw, 2.2rem); line-height: 1.25; }
+        h2 { font-size: 1.3rem; }
+        h3 { font-size: 1rem; }
+
+        .legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 24px;
+            margin-block: 12px 24px;
+            color: var(--muted);
+            font-size: .875rem;
+        }
+
+        .key {
+            display: inline-block;
+            inline-size: 23px;
+            margin-inline-end: 7px;
+            vertical-align: middle;
+            border-block-start: 1px solid var(--line);
+        }
+
+        .key.branch { border-block-start-style: dashed; }
+        .diagram-scroll { overflow-x: auto; }
+
+        .diagram {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-rows: auto repeat(8, auto);
+            column-gap: 24px;
+            row-gap: var(--row-gap);
+            min-inline-size: 660px;
+        }
+
+        .lane {
+            display: grid;
+            grid-row: 1 / -1;
+            grid-template-rows: subgrid;
+            min-inline-size: 0;
+        }
+
+        .windows {
+            grid-column: 1;
+            --accent: light-dark(#205ea2, #90c3fd);
+            --tint: light-dark(#e7f1ff, #1c3451);
+        }
+
+        .android {
+            grid-column: 2;
+            --accent: light-dark(#126747, #8ee0b8);
+            --tint: light-dark(#e3f6ec, #17382d);
+        }
+
+        .lane-header {
+            grid-row: 1;
+            padding: 14px 18px;
+            border-inline-start: 4px solid var(--accent);
+            border-radius: 8px;
+            background: var(--tint);
+        }
+
+        .lane-header p { color: var(--accent); font-weight: 600; }
+
+        .flow {
+            display: grid;
+            grid-row: 2 / -1;
+            grid-template-rows: subgrid;
+            margin: 0;
+            padding: 0 calc(var(--branch-width) + 4px) 0 0;
+            list-style: none;
+        }
+
+        .step {
+            position: relative;
+            min-inline-size: 0;
+            padding: 10px 14px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+        }
+
+        .step > p { color: var(--muted); font-size: .875rem; }
+
+        .step code {
+            color: var(--text);
+            font: .875rem/1.55 Consolas, "Cascadia Mono", monospace;
+            overflow-wrap: anywhere;
+        }
+
+        .step:not(:last-child)::before {
+            position: absolute;
+            inset-block-start: 100%;
+            inset-inline-start: 50%;
+            inline-size: 9px;
+            block-size: var(--row-gap);
+            transform: translateX(-50%);
+            background: var(--line);
+            clip-path: polygon(44% 0, 56% 0, 56% 73%, 100% 73%, 50% 100%, 0 73%, 44% 73%);
+            content: "";
+        }
+
+        .branch-start::after, .branch-through::after, .branch-end::after {
+            position: absolute;
+            inset-inline-start: 100%;
+            inline-size: var(--branch-width);
+            border-inline-end: 1px dashed var(--line);
+            pointer-events: none;
+            content: "";
+        }
+
+        .branch-start::after {
+            inset-block: 50% calc(-1 * var(--row-gap) - 2px);
+            border-block-start: 1px dashed var(--line);
+        }
+
+        .branch-through::after { inset-block: -1px calc(-1 * var(--row-gap) - 2px); }
+
+        .branch-end::after {
+            inset-block: -1px 50%;
+            border-block-end: 1px dashed var(--line);
+        }
+
+        .branch-arrow {
+            position: absolute;
+            inset-block-start: calc(50% - 4px);
+            inset-inline-end: -6px;
+            border-block: 4px solid transparent;
+            border-inline-end: 6px solid var(--line);
+        }
+
+        .comparison {
+            margin-block-start: 18px;
+            color: var(--muted);
+            font-size: .875rem;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>JellyGame 렌더링 파이프라인</h1>
+        <p class="legend">
+            <span><span class="key" aria-hidden="true"></span>게임 월드를 표시하는 프레임</span>
+            <span><span class="key branch" aria-hidden="true"></span>UI만 표시할 때의 건너뛰기 경로</span>
+        </p>
+
+        <div class="diagram-scroll" role="region" aria-label="Windows·Android 프레임 비교" tabindex="0">
+            <div class="diagram">
+                <section class="lane windows" aria-labelledby="windows-title">
+                    <header class="lane-header">
+                        <h2 id="windows-title">Windows</h2>
+                        <p>GLFW + GLAD + OpenGL 3.3 Core</p>
+                    </header>
+                    <ol class="flow" role="list">
+                        <li class="step">
+                            <h3>게임 진입</h3>
+                            <p><code>main.cpp</code> · <code>wmain()</code></p>
+                            <p><code>WindowsGameClient.cpp</code> · <code>RunPlayScene()</code> → <code>RenderPlay()</code></p>
+                        </li>
+                        <li class="step branch-start">
+                            <h3>입력 및 게임 상태 갱신</h3>
+                            <p><code>GlfwPlayPlatform.cpp</code> · <code>PollEvents()</code> → <code>ReadInput()</code></p>
+                            <p><code>GameClientSession::Advance()</code></p>
+                            <p>UI 전용 화면이면 UI 그리기로 이동</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>월드 렌더링 준비</h3>
+                            <p><code>OpenGlWorldRenderer.cpp</code></p>
+                            <p><code>StageFour::Passes::Render()</code> → <code>MakeCalls()</code></p>
+                            <p>메시와 재질별 드로 호출 준비</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>메인 카메라</h3>
+                            <p><code>RenderShadows()</code> → <code>RenderCamera()</code></p>
+                            <p>그림자 맵과 HDR 월드 화면 생성</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>미니맵 카메라</h3>
+                            <p><code>RenderShadows()</code> → <code>RenderCamera()</code></p>
+                            <p>미니맵 시점에서 그림자 다시 계산</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>후처리 및 미니맵 합성</h3>
+                            <p><code>RenderBloom()</code> → <code>Composite()</code></p>
+                            <p><code>OpenGlWorldShaders.h</code> · GLSL 330 Core</p>
+                        </li>
+                        <li class="step branch-end">
+                            <h3>UI 그리기</h3>
+                            <p><code>OpenGlUiRenderer.cpp</code></p>
+                            <p><code>Presentation::Draw()</code> → <code>Ui::Draw()</code> → <code>DrawSprite()</code></p>
+                            <span class="branch-arrow" aria-hidden="true"></span>
+                        </li>
+                        <li class="step">
+                            <h3>화면 표시</h3>
+                            <p><code>GlfwPlayPlatform.cpp</code></p>
+                            <p><code>Present()</code> → <code>glfwSwapBuffers()</code></p>
+                        </li>
+                    </ol>
+                </section>
+
+                <section class="lane android" aria-labelledby="android-title">
+                    <header class="lane-header">
+                        <h2 id="android-title">Android</h2>
+                        <p>SDL3 GPU + Vulkan</p>
+                    </header>
+                    <ol class="flow" role="list">
+                        <li class="step">
+                            <h3>게임 진입</h3>
+                            <p><code>JellyGameActivity.java</code> · <code>SDLActivity</code> 상속</p>
+                            <p><code>AndroidGameClient.cpp</code> · <code>main()</code></p>
+                        </li>
+                        <li class="step">
+                            <h3>입력 및 게임 상태 갱신</h3>
+                            <p><code>AndroidGameClient.cpp</code></p>
+                            <p><code>SDL_PollEvent()</code> → <code>GameClientSession::Advance()</code></p>
+                            <p><code>TouchGameUi::Draw()</code> → <code>Ui::Draw()</code></p>
+                        </li>
+                        <li class="step branch-start">
+                            <h3>렌더러 진입 및 출력 준비</h3>
+                            <p><code>SdlGpuWorldRenderer.cpp</code></p>
+                            <p><code>SdlGpuWorldRenderer::Render()</code> → <code>MakeInstances()</code> <span>(월드 표시 시)</span></p>
+                            <p><code>SDL_WaitAndAcquireGPUSwapchainTexture()</code></p>
+                            <p>UI 전용 화면이면 UI 그리기로 이동</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>메인 카메라</h3>
+                            <p><code>DrawShadow()</code> → <code>DrawWorld()</code></p>
+                            <p>S22 80%에서 1024² D16 그림자와 1872×864 B10G11R11 월드 사용</p>
+                            <p>포맷 지원 조건을 충족하지 못하면 RGBA16F 사용</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>미니맵 카메라</h3>
+                            <p><code>MapCamera()</code> → <code>DrawWorld()</code> <span>(갱신 조건 충족 시)</span></p>
+                            <p>메인의 그림자 맵으로 256² RGBA8 미니맵을 20Hz로 갱신</p>
+                        </li>
+                        <li class="step branch-through">
+                            <h3>후처리 및 미니맵 합성</h3>
+                            <p><code>DrawBloom()</code> → <code>DrawComposite()</code></p>
+                            <p>월드 가로·세로 절반에서 3×3 Bloom 필터를 적용하고 최종 출력에서 합성</p>
+                            <p><code>bloom.frag</code> · <code>composite.frag</code> → SPIR-V</p>
+                        </li>
+                        <li class="step branch-end">
+                            <h3>UI 그리기</h3>
+                            <p><code>DrawSprites()</code> · 같은 출력 패스에서 UI 그리기</p>
+                            <p><code>sprite.frag</code> → SPIR-V</p>
+                            <span class="branch-arrow" aria-hidden="true"></span>
+                        </li>
+                        <li class="step">
+                            <h3>화면 표시</h3>
+                            <p><code>SDL_SubmitGPUCommandBuffer()</code></p>
+                            <p>Vulkan 스왑체인으로 화면 표시</p>
+                        </li>
+                    </ol>
+                </section>
+            </div>
+        </div>
+        <p>12월 10일 S22 진단에서 같은 위치의 카메라 크기 9와 16을 비교했습니다. 메인 드로 호출 중앙값은 32회와 61회로 90.6% 차이가 났고, 전체는 308회와 331회로 7.5% 차이가 났습니다. 첫 크기 16 구간에서 미니맵과 그림자의 합계는 전체 호출의 약 76.4%였습니다. 패스별 GPU 실행 시간과 전력은 별도 검증이 필요합니다. <a href="S22_기준_계측과_성장_검증_기록.md#같은-위치의-카메라-시야와-렌더-호출">카메라 시험 집계</a></p>
+        <p>12월 15~16일 <a href="S22_기준_계측과_성장_검증_기록.md#s22-lv2-자연-성장-13회차-종합">S22 자연 성장 시험</a>의 2·3회차에서는 첫 <code>SEVERE</code> 이후 Lv.2의 표시율 하락이 두드러졌습니다. <a href="모바일_비교_계측_계획.md#s22-vulkan-후속-병목-계측">후속 계측</a>에서는 프레임 제한 대기, 스왑체인 이미지 확보, GPU 실행과 실제 표시 시점을 구분합니다. <a href="S22_기준_계측과_성장_검증_기록.md#12월-16일-s22-lv1-시작-위치-20분-비교-2회차">S22 Lv.1 2회차</a> · <a href="S22_기준_계측과_성장_검증_기록.md#12월-17일-자연-성장-로그-재분석">자연 성장 로그 재분석</a> · <a href="S8_실기기_호환성_조사.md#12월-14일과-15일-s8-vulkan-단기-계측">S8 Vulkan 단기 계측</a></p>
+    </main>
+</body>
+</html>

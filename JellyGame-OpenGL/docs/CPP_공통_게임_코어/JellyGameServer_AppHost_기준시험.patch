@@ -1,0 +1,125 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -136,5 +136,5 @@
+             add_executable(RoomServerTest tests/RoomServerTest.cpp)
+             target_link_libraries(RoomServerTest PRIVATE JellyGameServerCore JellyGameClient ixwebsocket::ixwebsocket)
+-            foreach(part match results messages modes rooms isolation unread hosting)
++            foreach(part match results messages modes rooms isolation unread hosting assignment)
+                 add_test(NAME RoomServer.${part} COMMAND RoomServerTest "${JELLYGAME_STAGE9_CONTENT}" ${part})
+                 set_tests_properties(RoomServer.${part} PROPERTIES TIMEOUT 60)
+diff --git a/tests/RoomServerTest.cpp b/tests/RoomServerTest.cpp
+--- a/tests/RoomServerTest.cpp
++++ b/tests/RoomServerTest.cpp
+@@ -400,4 +400,99 @@
+ }
+
++// Inspect the real room server over loopback, using two wire clients without graphics.
++enum class JoinProfile { App, Web, AppCandidate };
++
++std::string JoinForAssignment(Raw& peer, JoinProfile profile, const std::string& nickname)
++{
++    Json request{{"type", "join"}, {"room", "server-1"}, {"nickname", nickname}, {"clientType", "game"},
++        {"hostProtocol", 1}, {"mapVersion", "stage9"}, {"canHost", profile != JoinProfile::Web}};
++    if (profile == JoinProfile::Web) {
++        request["platform"] = "web";
++    } else if (profile == JoinProfile::AppCandidate) {
++        request["platform"] = "windows";
++    }
++    peer.Send(request);
++    return peer.Next("welcome").at("playerId").get<std::string>();
++}
++
++void CheckAssignment(const ContentSource& content, JoinProfile first, JoinProfile second, bool expectApp)
++{
++    auto settings = Settings();
++    settings.matchSeconds = 1;
++    // Enable the proposed AppHost policy here only for expectApp once the server supports it.
++    RoomServer server(content, settings);
++    Raw a(server.Port()), b(server.Port());
++    const auto firstId = JoinForAssignment(a, first, "First");
++    const auto secondId = JoinForAssignment(b, second, "Second");
++    Check(firstId != secondId, "Duplicate player ID");
++    for (auto* peer : {&a, &b}) {
++        peer->Send({{"type", "ready_vote"}, {"ready", true}});
++    }
++    for (auto* peer : {&a, &b}) {
++        peer->Phase("voting");
++        peer->Send({{"type", "vote_mode"}, {"modeId", "classic"}});
++    }
++    const auto assignment = a.Next("host_assigned");
++    const auto other = b.Next("host_assigned");
++    const auto hostId = assignment.at("hostId").get<std::string>();
++    const auto sameMatch = [&](const Json& message) {
++        return message.at("matchId") == assignment.at("matchId") &&
++            message.at("hostGeneration") == assignment.at("hostGeneration");
++    };
++    Check(sameMatch(other) && other.at("hostId") == hostId && assignment.at("players").size() == 2 &&
++        assignment.at("players") == other.at("players") && assignment.at("config") == other.at("config") &&
++        assignment.at("config").at("mode") == "classic", "Inconsistent host assignment");
++    const auto label = [](JoinProfile profile) { return profile == JoinProfile::Web ? "web" : "app"; };
++    std::cout << label(first) << " " << firstId << " + " << label(second) << " " << secondId
++              << " -> hostId=" << hostId << std::endl;
++    if (expectApp) {
++        Check(hostId == secondId && assignment.value("hostKind", "") == "app" &&
++            other.value("hostKind", "") == "app", "Expected the second player (app) as host");
++        auto endpoint = ForMatch(assignment, "host_endpoint");
++        endpoint["available"] = false;
++        b.Send(endpoint);
++    } else {
++        Check(hostId == "server", "Default server assignment changed");
++    }
++    const auto checkRoute = [&](Raw& peer, const std::string& guestId) {
++        const auto route = peer.Next("route_commit");
++        Check(sameMatch(route) && route.at("route") == "Relay" && route.at("routeVersion") == 1 &&
++            route.at("playerId") == guestId, "Wrong initial route");
++    };
++    checkRoute(a, firstId);
++    checkRoute(b, expectApp ? firstId : secondId);
++    auto ready = ForMatch(assignment, "world_ready");
++    ready.update({{"routesReady", true}, {"assetsReady", true}, {"mapVersion", "stage9"},
++        {"rulesVersion", "classic-1"}});
++    a.Send(ready);
++    b.Send(ready);
++    const auto start = a.Next("match_start");
++    const auto otherStart = b.Next("match_start");
++    Check(sameMatch(start) && sameMatch(otherStart) && start.at("startAtMs") == otherStart.at("startAtMs"),
++        "Inconsistent match start");
++    if (expectApp) {
++        // Leave during play. A disconnect in countdown would also cancel a normal server match.
++        a.Phase("playing");
++        auto input = ForMatch(assignment, "player_input");
++        input.update({{"version", 1}, {"routeVersion", 1}, {"sequence", 1}, {"moveX", 1},
++            {"moveY", 0}, {"jumpPressed", true}, {"jumpId", 1}});
++        a.Send(input);
++        const auto forwarded = b.Next("player_input");
++        Check(sameMatch(forwarded) && forwarded.at("senderId") == firstId &&
++            forwarded.at("routeVersion") == 1 && forwarded.at("sequence") == 1 &&
++            forwarded.at("jumpPressed") == true && forwarded.at("jumpId") == 1, "Wrong relayed input");
++        b.socket.stop();
++        const auto cancelled = a.Next("match_aborted");
++        Check(sameMatch(cancelled), "Aborted a different match");
++        a.Phase("waiting");
++    } else {
++        const auto result = a.Next("match_result");
++        Check(sameMatch(result) && result.at("standings").size() == 2 && result == b.Next("match_result"),
++            "Inconsistent final result");
++        a.Phase("waiting");
++        b.Phase("waiting");
++    }
++}
++
+ void Begin(Raw& a, Raw& b)
+ {
+@@ -982,4 +1077,11 @@
+         } else if (part == "isolation") {
+             Isolation(root);
++        } else if (part == "assignment") {
++            CheckAssignment(content, JoinProfile::App, JoinProfile::App, false);
++            CheckAssignment(content, JoinProfile::App, JoinProfile::Web, false);
++            CheckAssignment(content, JoinProfile::Web, JoinProfile::App, false);
++            CheckAssignment(content, JoinProfile::Web, JoinProfile::Web, false);
++        } else if (part == "apphost") {
++            CheckAssignment(content, JoinProfile::Web, JoinProfile::AppCandidate, true);
+         } else if (part == "hosting") {
+             HostingApp(content, play);

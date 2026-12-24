@@ -1,0 +1,212 @@
+cmake_minimum_required(VERSION 3.21)
+option(JELLYGAME_USE_JOLT "Use the shared Jolt world in the Windows game" OFF)
+
+option(JELLYGAME_BUILD_CLIENT "Build the Windows client and its presentation tests" ON)
+if(NOT JELLYGAME_BUILD_CLIENT)
+    set(VCPKG_MANIFEST_NO_DEFAULT_FEATURES ON)
+endif()
+project(JellyGameOpenGL LANGUAGES CXX)
+
+option(JELLYGAME_REQUIRE_REPLAY "Require the complete Jolt map tests in this build" OFF)
+
+find_package(glm CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(recastnavigation CONFIG REQUIRED)
+include(src/RuntimeTarget.cmake)
+if(JELLYGAME_USE_JOLT)
+    include(src/JoltTarget.cmake)
+elseif(JELLYGAME_BUILD_CLIENT)
+    find_package(unofficial-omniverse-physx-sdk CONFIG REQUIRED)
+else()
+    message(FATAL_ERROR "The standalone core requires JELLYGAME_USE_JOLT=ON and STAGE7_DEPENDENCIES")
+endif()
+include(src/WorldTarget.cmake)
+include(src/CoreTarget.cmake)
+
+if(JELLYGAME_BUILD_CLIENT)
+    find_package(glfw3 CONFIG REQUIRED)
+    find_package(glad CONFIG REQUIRED)
+    find_path(MINIAUDIO_INCLUDE_DIR miniaudio.h REQUIRED)
+    include(src/ClientTarget.cmake)
+    include(src/PresentationTarget.cmake)
+    add_executable(JellyGameOpenGL src/main.cpp src/UnitySamplePreview.cpp src/WindowsGameClient.cpp
+        src/GlfwPlayPlatform.cpp src/GameScenarioChecks.cpp src/WorldScenarioChecks.cpp
+        src/OpenGlWorldRenderer.cpp src/OpenGlUiRenderer.cpp)
+    # Embed the same mode lighting sources that glslc includes in the Android shaders.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Survival.glsl src/Paint.glsl)
+    file(READ src/Survival.glsl survivalShader)
+    file(READ src/Paint.glsl paintShader)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ModeShaders.h"
+        CONTENT [=[#pragma once
+inline constexpr auto survivalGlsl = R"glsl(@survivalShader@)glsl";
+inline constexpr auto paintGlsl = R"glsl(@paintShader@)glsl";
+]=] @ONLY)
+    target_include_directories(JellyGameOpenGL PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_features(JellyGameOpenGL PRIVATE cxx_std_17)
+    target_compile_definitions(JellyGameOpenGL PRIVATE GLFW_INCLUDE_NONE)
+    if(MINGW)
+        target_link_options(JellyGameOpenGL PRIVATE -municode)
+    endif()
+    target_link_libraries(JellyGameOpenGL PRIVATE JellyGameClient JellyGamePresentation glfw glad::glad
+        windowscodecs ole32)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT JellyGameOpenGL)
+endif()
+
+if(JELLYGAME_USE_JOLT)
+    if(NOT ANDROID AND NOT EMSCRIPTEN)
+        add_subdirectory(hosts/headless)
+    endif()
+    add_executable(StageNineReplay src/WorldReplayMain.cpp src/WorldReplay.cpp)
+    target_link_libraries(StageNineReplay PRIVATE JellyGameCore)
+    if(MINGW)
+        target_link_options(StageNineReplay PRIVATE -municode)
+    endif()
+endif()
+
+include(CTest)
+set(JELLYGAME_STAGE9_CONTENT "" CACHE PATH "Path to exported content containing play.json")
+if(JELLYGAME_REQUIRE_REPLAY AND NOT (BUILD_TESTING AND JELLYGAME_USE_JOLT AND
+        EXISTS "${JELLYGAME_STAGE9_CONTENT}/play.json"))
+    message(FATAL_ERROR "Required Jolt replay unavailable. Check BUILD_TESTING, JELLYGAME_USE_JOLT and JELLYGAME_STAGE9_CONTENT.")
+endif()
+if(BUILD_TESTING)
+    add_executable(StageOneRuntimeTest tests/RuntimeSessionTest.cpp)
+    target_compile_features(StageOneRuntimeTest PRIVATE cxx_std_17)
+    target_include_directories(StageOneRuntimeTest PRIVATE src)
+    target_link_libraries(StageOneRuntimeTest PRIVATE JellyGameRuntime)
+    if(JELLYGAME_BUILD_CLIENT)
+        if(JELLYGAME_USE_JOLT)
+            add_executable(ConnectionRouterTest tests/ConnectionRouterTest.cpp)
+            target_link_libraries(ConnectionRouterTest PRIVATE JellyGameClient JellyGameNetwork)
+            add_test(NAME ConnectionRouter COMMAND ConnectionRouterTest)
+            set_tests_properties(ConnectionRouter PROPERTIES TIMEOUT 20)
+        endif()
+        add_executable(SessionInputTest tests/SessionInputTest.cpp)
+        target_link_libraries(SessionInputTest PRIVATE JellyGameClient)
+        add_test(NAME SessionInput COMMAND SessionInputTest)
+        target_compile_definitions(StageOneRuntimeTest PRIVATE JELLYGAME_TEST_USER_FILES=1)
+        target_link_libraries(StageOneRuntimeTest PRIVATE JellyGameClient)
+    endif()
+    add_test(NAME StageOneRuntime COMMAND StageOneRuntimeTest)
+
+    add_executable(StageTwoRulesTest tests/MatchRulesTest.cpp)
+    target_compile_features(StageTwoRulesTest PRIVATE cxx_std_17)
+    target_include_directories(StageTwoRulesTest PRIVATE src)
+    target_link_libraries(StageTwoRulesTest PRIVATE JellyGameRuntime)
+    add_test(NAME StageTwoRules COMMAND StageTwoRulesTest)
+
+    add_executable(StageThreeRulesTest tests/MapEnvironmentRulesTest.cpp src/MapEnvironmentRules.cpp)
+    target_compile_features(StageThreeRulesTest PRIVATE cxx_std_17)
+    target_include_directories(StageThreeRulesTest PRIVATE src)
+    target_link_libraries(StageThreeRulesTest PRIVATE glm::glm-header-only)
+    add_test(NAME StageThreeRules COMMAND StageThreeRulesTest)
+
+    add_executable(CoreProtocolTest tests/CoreProtocolTest.cpp)
+    target_link_libraries(CoreProtocolTest PRIVATE JellyGameCore)
+    add_test(NAME CoreProtocol COMMAND CoreProtocolTest "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+
+    if(JELLYGAME_BUILD_CLIENT)
+        add_executable(StageFourMotionTest tests/ClothSimulationTest.cpp src/ClothSimulation.cpp)
+        target_compile_features(StageFourMotionTest PRIVATE cxx_std_17)
+        target_include_directories(StageFourMotionTest PRIVATE src)
+        target_link_libraries(StageFourMotionTest PRIVATE glm::glm-header-only nlohmann_json::nlohmann_json)
+        add_test(NAME StageFourMotion COMMAND StageFourMotionTest)
+    endif()
+
+    if(JELLYGAME_USE_JOLT AND JELLYGAME_STAGE9_CONTENT)
+        add_test(NAME StageNineFullMap COMMAND StageNineReplay "${JELLYGAME_STAGE9_CONTENT}")
+        add_executable(SingleReplayTest tests/SingleReplayTest.cpp wasm/SingleGame.cpp)
+        target_include_directories(SingleReplayTest PRIVATE wasm)
+        target_link_libraries(SingleReplayTest PRIVATE JellyGameCore)
+        add_test(NAME SingleReplay COMMAND SingleReplayTest "${JELLYGAME_STAGE9_CONTENT}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+        foreach(testName IN ITEMS ClassicHostReplay ModeRules)
+            add_executable(${testName}Test tests/${testName}Test.cpp)
+            target_link_libraries(${testName}Test PRIVATE JellyGameCore)
+            add_test(NAME ${testName} COMMAND ${testName}Test "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+        endforeach()
+
+        add_executable(MultiplayerWorldTest tests/MultiplayerWorldTest.cpp)
+        target_link_libraries(MultiplayerWorldTest PRIVATE JellyGameCore)
+        add_test(NAME MultiplayerWorld COMMAND MultiplayerWorldTest "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+        add_executable(CoreReplayTest tests/CoreReplayTest.cpp)
+        target_link_libraries(CoreReplayTest PRIVATE JellyGameCore)
+        add_test(NAME CoreReplay COMMAND CoreReplayTest "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+        if(TARGET JellyGameHeadless)
+            add_executable(HeadlessReplayTest tests/HeadlessReplayTest.cpp)
+            target_link_libraries(HeadlessReplayTest PRIVATE HeadlessMatch)
+            if(JELLYGAME_BUILD_CLIENT)
+                target_link_libraries(HeadlessReplayTest PRIVATE JellyGameClient)
+            else()
+                # Compare against the app host even on a build machine without graphics libraries.
+                target_sources(HeadlessReplayTest PRIVATE src/HostSession.cpp src/SessionInput.cpp)
+            endif()
+            add_test(NAME HeadlessReplay COMMAND HeadlessReplayTest
+                "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+            if(NOT CMAKE_CROSSCOMPILING)
+                find_package(Python3 3.7 QUIET COMPONENTS Interpreter)
+                if(Python3_Interpreter_FOUND)
+                    foreach(testName IN ITEMS HeadlessProcess HeadlessIpc)
+                        add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/${testName}Test.py" "$<TARGET_FILE:JellyGameHeadless>"
+                            "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+                        set_tests_properties(${testName} PROPERTIES TIMEOUT 90)
+                    endforeach()
+                endif()
+                find_program(JELLYGAME_NODE NAMES node nodejs)
+                if(JELLYGAME_NODE)
+                    add_test(NAME HeadlessWebRoom COMMAND "${JELLYGAME_NODE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/HeadlessWebRoomTest.cjs" "$<TARGET_FILE:JellyGameHeadless>"
+                        "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+                    set_tests_properties(HeadlessWebRoom PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+                endif()
+            endif()
+        endif()
+        if(JELLYGAME_BUILD_CLIENT)
+            add_executable(SessionSoakTest tests/SessionSoakTest.cpp)
+            target_link_libraries(SessionSoakTest PRIVATE JellyGameClient JellyGameNetwork)
+            add_test(NAME SessionSoak COMMAND SessionSoakTest
+                "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+            set_tests_properties(SessionSoak PROPERTIES TIMEOUT 120)
+            add_executable(ClientSessionControllerTest tests/ClientSessionControllerTest.cpp)
+            if(NOT USE_TLS OR (JELLYGAME_TEST_CERT AND JELLYGAME_TEST_KEY))
+                add_executable(OnlineGameTest tests/OnlineGameTest.cpp)
+                target_link_libraries(OnlineGameTest PRIVATE JellyGameClient JellyGamePresentation ixwebsocket::ixwebsocket)
+                add_test(NAME OnlineGame COMMAND OnlineGameTest
+                    "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core"
+                    "${JELLYGAME_TEST_CERT}" "${JELLYGAME_TEST_KEY}")
+                set_tests_properties(OnlineGame PROPERTIES TIMEOUT 45)
+            endif()
+            target_link_libraries(ClientSessionControllerTest PRIVATE JellyGameClient)
+            add_test(NAME ClientSessionController COMMAND ClientSessionControllerTest
+                "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+
+            add_executable(WorldViewTest tests/WorldViewTest.cpp)
+            target_link_libraries(WorldViewTest PRIVATE JellyGameClient)
+            add_test(NAME WorldView COMMAND WorldViewTest "${JELLYGAME_STAGE9_CONTENT}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core")
+
+            add_executable(PlaybackCadenceTest tests/PlaybackCadenceTest.cpp)
+            target_link_libraries(PlaybackCadenceTest PRIVATE JellyGameClient)
+            add_executable(
+                MultiplayerSessionTest
+                tests/MultiplayerSessionTest.cpp
+            )
+
+            target_link_libraries(
+                MultiplayerSessionTest
+                PRIVATE JellyGameClient
+            )
+
+            add_test(
+                NAME MultiplayerSession
+                COMMAND MultiplayerSessionTest
+                "${JELLYGAME_STAGE9_CONTENT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/core"
+            )
+            if(MINGW)
+                target_link_options(PlaybackCadenceTest PRIVATE -municode)
+            endif()
+            add_test(NAME PlaybackCadence COMMAND PlaybackCadenceTest "${JELLYGAME_STAGE9_CONTENT}")
+        endif()
+    endif()
+endif()

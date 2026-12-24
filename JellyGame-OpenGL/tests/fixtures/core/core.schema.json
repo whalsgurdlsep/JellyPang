@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JellyGame Core v1",
+  "oneOf": [{"$ref":"#/$defs/config"},{"$ref":"#/$defs/input"},{"$ref":"#/$defs/snapshot"},{"$ref":"#/$defs/event"},{"$ref":"#/$defs/result"},{"$ref":"#/$defs/recording"},{"$ref":"#/$defs/hostReplay"},{"$ref":"#/$defs/headlessReplay"}],
+  "$defs": {
+    "id": {"type":"string","minLength":1},
+    "counter": {"type":"integer","minimum":0,"maximum":9007199254740991},
+    "transforms": {
+      "type": "object",
+      "propertyNames": {"minLength":1},
+      "additionalProperties": {"type":"array","items":{"type":"number"},"minItems":16,"maxItems":16}
+    },
+    "player": {
+      "type": "object",
+      "required": ["id","name","lastSequence","lastJumpId","position","rotation","motion","scaleBlending","steppingMilk","goalReached","score","stars","level","systemColor","renderedColor","judgedColor","modelScale","cameraSize","scaleDepth","outcome","targetType","targetLevel","remaining","failAnimationTime","absorbedSinceGrowth","scoreMission","moveSpeed","jumpForce"],
+      "properties": {
+        "id": {"$ref":"#/$defs/id"},
+        "name": {"type":"string"},
+        "lastSequence": {"$ref":"#/$defs/counter"},
+        "lastJumpId": {"$ref":"#/$defs/counter"},
+        "position": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+        "rotation": {"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4},
+        "motion": {"type":"integer","minimum":0,"maximum":2},
+        "scaleBlending": {"type":"boolean"},
+        "steppingMilk": {"type":"boolean"},
+        "goalReached": {"type":"boolean"},
+        "score": {"type":"integer","minimum":0,"maximum":2147483647},
+        "stars": {"type":"integer","minimum":0,"maximum":3},
+        "level": {"type":"integer","minimum":1,"maximum":5},
+        "systemColor": {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
+        "renderedColor": {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
+        "judgedColor": {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
+        "modelScale": {"type":"number","exclusiveMinimum":0},
+        "cameraSize": {"type":"number","exclusiveMinimum":0},
+        "scaleDepth": {"type":"number"},
+        "outcome": {"type":"integer","minimum":0,"maximum":3},
+        "targetType": {"type":"integer","minimum":0,"maximum":5},
+        "targetLevel": {"type":"integer","minimum":1,"maximum":5},
+        "remaining": {"type":"number","minimum":0},
+        "failAnimationTime": {"type":"number","minimum":0},
+        "absorbedSinceGrowth": {"type":"integer","minimum":0,"maximum":2147483647},
+        "scoreMission": {"type":"boolean"},
+        "moveSpeed": {"type":"number"},
+        "jumpForce": {"type":"number"},
+        "alive": {"type":"boolean"},
+        "clearRank": {"type":"integer","minimum":0,"maximum":2147483647},
+        "paintCount": {"type":"integer","minimum":0,"maximum":2147483647},
+        "kills": {"type":"integer","minimum":0,"maximum":2147483647},
+        "deaths": {"type":"integer","minimum":0,"maximum":2147483647},
+        "respawnAtMs": {"$ref":"#/$defs/counter"},
+        "shieldUntilMs": {"$ref":"#/$defs/counter"}
+      },
+      "if": {
+        "anyOf": [{"required":["alive"]},{"required":["clearRank"]},{"required":["paintCount"]},{"required":["kills"]},{"required":["deaths"]},{"required":["respawnAtMs"]},{"required":["shieldUntilMs"]}]
+      },
+      "then": {"required":["alive","clearRank","paintCount","kills","deaths","respawnAtMs","shieldUntilMs"]}
+    },
+    "jelly": {
+      "type": "object",
+      "required": ["id","visualTemplate","type","position","rotation","walkTime","walking","absorbing"],
+      "properties": {
+        "id": {"$ref":"#/$defs/id"},
+        "visualTemplate": {"type":"integer","minimum":-1,"maximum":2147483647},
+        "type": {"type":"integer","minimum":0,"maximum":9},
+        "position": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+        "rotation": {"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4},
+        "walkTime": {"type":"number"},
+        "walking": {"type":"boolean"},
+        "absorbing": {"type":"boolean"},
+        "targetPlayerId": {"$ref":"#/$defs/id"},
+        "tileId": {"type":"integer","minimum":0,"maximum":24},
+        "fallenAtMs": {"$ref":"#/$defs/counter"},
+        "ownerId": {"$ref":"#/$defs/id"},
+        "tint": {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3}
+      }
+    },
+    "standing": {
+      "type": "object",
+      "required": ["playerId","score","rank"],
+      "properties": {
+        "playerId": {"$ref":"#/$defs/id"},
+        "score": {"type":"integer","minimum":0,"maximum":2147483647},
+        "rank": {"type":"integer","minimum":0,"maximum":2147483647}
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["version","matchId","type","mapVersion","rulesVersion","mode","seed","targetType","targetLevel","limitSeconds","fixedSeconds"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "type": {"const":"match_config"},
+        "mapVersion": {"$ref":"#/$defs/id"},
+        "rulesVersion": {"$ref":"#/$defs/id"},
+        "mode": {"$ref":"#/$defs/mode"},
+        "seed": {"type":"integer","minimum":0,"maximum":4294967295},
+        "targetType": {"type":"integer","minimum":0,"maximum":5},
+        "targetLevel": {"type":"integer","minimum":1,"maximum":5},
+        "limitSeconds": {"type":"number","exclusiveMinimum":0},
+        "fixedSeconds": {"type":"number","exclusiveMinimum":0}
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": ["version","matchId","type","sequence","moveX","moveY","jumpPressed","jumpId"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "type": {"const":"player_input"},
+        "sequence": {"type":"integer","minimum":1,"maximum":9007199254740991},
+        "moveX": {"type":"number","minimum":-1,"maximum":1},
+        "moveY": {"type":"number","minimum":-1,"maximum":1},
+        "jumpPressed": {"type":"boolean"},
+        "jumpId": {"$ref":"#/$defs/counter"}
+      },
+      "if": {"properties":{"jumpPressed":{"const":true}}},
+      "then": {"properties":{"jumpId":{"type":"integer","minimum":1,"maximum":9007199254740991}}}
+    },
+    "snapshot": {
+      "type": "object",
+      "required": ["version","matchId","type","mode","tick","players","jellies","bodies","rotors","hidden","pudding"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "type": {"const":"world_snapshot"},
+        "mode": {"$ref":"#/$defs/mode"},
+        "tick": {"$ref":"#/$defs/counter"},
+        "players": {"type":"array","items":{"$ref":"#/$defs/player"}},
+        "jellies": {"type":"array","items":{"$ref":"#/$defs/jelly"}},
+        "bodies": {"$ref":"#/$defs/transforms"},
+        "rotors": {"$ref":"#/$defs/transforms"},
+        "hidden": {"type":"array","items":{"$ref":"#/$defs/id"},"uniqueItems":true},
+        "pudding": {
+          "type": "object",
+          "propertyNames": {"minLength":1},
+          "additionalProperties": {"type":"number","minimum":0}
+        },
+        "elapsedMs": {"$ref":"#/$defs/counter"},
+        "cycle": {"type":"integer","minimum":0,"maximum":2147483647},
+        "nextWaveMs": {"$ref":"#/$defs/counter"},
+        "tiles": {"type":"array","minItems":25,"maxItems":25,"items":{"$ref":"#/$defs/tile"}},
+        "result": {"$ref":"#/$defs/result"}
+      },
+      "if": {"properties":{"mode":{"const":"survival"}}},
+      "then": {
+        "required": ["tiles","nextWaveMs","cycle"],
+        "properties": {"jellies":{"items":{"required":["tileId","fallenAtMs"]}}}
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["version","matchId","type","tick","eventId","kind","playerId","value"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "type": {"const":"game_event"},
+        "tick": {"$ref":"#/$defs/counter"},
+        "eventId": {"type":"integer","minimum":1,"maximum":9007199254740991},
+        "kind": {"$ref":"#/$defs/id"},
+        "playerId": {"type":"string"},
+        "value": {"$ref":"#/$defs/counter"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["version","matchId","type","tick","reason","standings"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "type": {"const":"match_result"},
+        "tick": {"$ref":"#/$defs/counter"},
+        "reason": {"$ref":"#/$defs/id"},
+        "standings": {"type":"array","items":{"$ref":"#/$defs/standing"}},
+        "winnerId": {"$ref":"#/$defs/id"}
+      },
+      "if": {"properties":{"reason":{"const":"aborted"}}},
+      "then": {"properties":{"standings":{"maxItems":0}}}
+    },
+    "recording": {
+      "type": "object",
+      "required": ["version","matchId","localPlayerId","fixedSeconds","snapshots"],
+      "properties": {
+        "version": {"const":1},
+        "matchId": {"$ref":"#/$defs/id"},
+        "localPlayerId": {"$ref":"#/$defs/id"},
+        "fixedSeconds": {"type":"number","exclusiveMinimum":0},
+        "snapshots": {"type":"array","items":{"$ref":"#/$defs/snapshot"},"minItems":1}
+      }
+    },
+    "mode": {"enum":["classic","eat_battle","survival","color_paint"]},
+    "tile": {
+      "type": "object",
+      "required": ["id","position","phase","untilMs"],
+      "properties": {
+        "id": {"type":"integer","minimum":0,"maximum":24},
+        "position": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+        "phase": {"enum":["normal","blinking","gone"]},
+        "untilMs": {"$ref":"#/$defs/counter"}
+      }
+    },
+    "headlessReplay": {
+      "type": "object",
+      "required": ["config","participants","inputs","steps"],
+      "properties": {
+        "config": {"$ref":"#/$defs/config"},
+        "participants": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["id","name"],
+            "properties": {"id":{"$ref":"#/$defs/id"},"name":{"type":"string"}}
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "items": {"$ref":"#/$defs/input","properties":{"senderId":{"$ref":"#/$defs/id"}}}
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["tick","inputIndices"],
+            "properties": {
+              "tick": {"$ref":"#/$defs/counter","minimum":1},
+              "inputIndices": {"type":"array","items":{"$ref":"#/$defs/counter"}}
+            }
+          }
+        }
+      },
+      "if": {"properties":{"participants":{"minItems":2}}},
+      "then": {"properties":{"inputs":{"items":{"required":["senderId"]}}}}
+    },
+    "hostReplay": {
+      "type": "object",
+      "required": ["config","recorded"],
+      "properties": {
+        "config": {"$ref":"#/$defs/config"},
+        "recorded": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["tick","input"],
+            "properties": {"tick":{"$ref":"#/$defs/counter","minimum":1},"input":{"$ref":"#/$defs/input"}}
+          }
+        }
+      }
+    }
+  }
+}
