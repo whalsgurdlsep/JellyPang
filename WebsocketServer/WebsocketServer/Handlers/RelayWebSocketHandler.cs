@@ -169,7 +169,7 @@ public sealed class RelayWebSocketHandler
                 break;
 
             case "chat":
-                await _relayService.HandleChatAsync(client.Id, envelope.Content, cancellationToken);
+                // [CHAT DISABLED] await _relayService.HandleChatAsync(client.Id, envelope.Content, cancellationToken);
                 break;
 
             case "ping":

@@ -429,6 +429,7 @@ export class UiFlow {
     fitH: number;
     inGameHudVisible: boolean;
     goal: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+    hudCurrent: { left: number; top: number; right: number; bottom: number; width: number; height: number };
     hudTimer: { left: number; top: number; right: number; bottom: number; width: number; height: number };
     hudButtons: { left: number; top: number; right: number; bottom: number; width: number; height: number };
   } {
@@ -462,6 +463,7 @@ export class UiFlow {
       fitH,
       inGameHudVisible: this.flow.screen === Screen.Game && !this.lobbyBackdropActive,
       goal: toCssRect('goal-0-4', this.hudTopLeftOffset(scale)),
+      hudCurrent: toCssRect('hud-current', this.hudTopLeftOffset(scale)),
       hudTimer: toCssRect('hud-timer', this.hudTopCenterOffset(scale)),
       hudButtons: toCssRect('hud-buttons', this.hudTopRightOffset(scale)),
     };
