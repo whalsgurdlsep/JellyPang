@@ -5,18 +5,27 @@ HostChoice SelectHost(HostPolicy policy, const std::vector<MatchPlan::Player>& p
     const std::map<std::string, ClientInfo>& clients)
 {
     HostChoice choice;
-    if (policy != HostPolicy::AppOnly) {
+    if (policy == HostPolicy::Internal) {
         return choice;
     }
+    const bool web = policy == HostPolicy::WebOnly;
+    bool mixed = false;
     for (const auto& player : players) {
-        const auto client = clients.find(player.id);
-        const bool app = client != clients.end() &&
-            (client->second.platform == "windows" || client->second.platform == "android");
-        if (app && client->second.canHost) {
-            choice.playerId = player.id;
-            break;
+        const auto found = clients.find(player.id);
+        const auto client = found == clients.end() ? ClientInfo{} : found->second;
+        const bool suitable = web ? client.platform == "web" : client.platform == "windows" || client.platform == "android";
+        if (suitable && (web ? client.canHostWasm : client.canHost)) {
+            if (choice.playerId.empty()) {
+                choice.playerId = player.id;
+            }
+            continue;
         }
-        choice.reason += (choice.reason.empty() ? "" : ", ") + player.id + (app ? " cannot host" : " is no app");
+        mixed |= !suitable;
+        choice.reason += (choice.reason.empty() ? "" : ", ") + player.id +
+            (suitable ? " cannot host" : web ? " is no browser" : " is no app");
+    }
+    if (web && mixed) {
+        choice.playerId.clear();
     }
     return choice;
 }

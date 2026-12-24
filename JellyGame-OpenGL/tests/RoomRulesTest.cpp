@@ -540,7 +540,7 @@ void RandomCalls()
     Check(matches == finished + cancelled + open.has_value(), "A match was never closed");
 }
 
-// Only an app may judge, and among several the one that joined first.
+// Only an app may judge, or only a browser among browsers, and among several the one that joined first.
 void JudgeSelection()
 {
     const std::vector<MatchPlan::Player> players{{"p10", "A"}, {"p2", "B"}, {"p3", "C"}};
@@ -560,6 +560,17 @@ void JudgeSelection()
     Check(choose({windows, windows, windows}, HostPolicy::Internal).empty(), "A player judges in a server room");
     Check(SelectHost(HostPolicy::AppOnly, players, {{"p2", unable}}).reason ==
         "p10 is no app, p2 cannot host, p3 is no app", "Wrong explanation");
+
+    const ClientInfo wasm{"web", false, true}, windowsWasm{"windows", true, true}, unknownWasm{"", false, true};
+    const auto browsers = HostPolicy::WebOnly;
+    Check(choose({web, wasm, wasm}, browsers) == "p2" && choose({wasm, web, web}, browsers) == "p10", "Wrong browser judges");
+    Check(choose({web, web, boastful}, browsers).empty() && choose({wasm, wasm, windows}, browsers).empty() &&
+        choose({windowsWasm, wasm, wasm}, browsers).empty() && choose({wasm, unknownWasm, web}, browsers).empty() &&
+        choose({wasm, wasm}, browsers).empty() && choose({}, browsers).empty(), "Someone unfit judges among browsers");
+    Check(choose({wasm, wasm, wasm}).empty() && choose({wasm, wasm, wasm}, HostPolicy::Internal).empty(),
+        "A browser judges where it must not");
+    Check(SelectHost(browsers, players, {{"p10", wasm}, {"p2", web}, {"p3", windows}}).reason ==
+        "p2 cannot host, p3 is no browser", "Wrong explanation for browsers");
 }
 }
 

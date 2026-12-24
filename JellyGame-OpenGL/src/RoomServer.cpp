@@ -36,6 +36,8 @@ constexpr int maxWaiting = 256;
 constexpr int maxMessagesPerSecond = 500;
 constexpr int maxFaults = 20;
 constexpr std::size_t maxRoomName = 24;
+// JellyApiVersion() of the WebAssembly module, see wasm/WasmBindings.cpp.
+constexpr int wasmApiVersion = 1;
 constexpr std::size_t minSessionBytes = 8, maxSessionBytes = 64;
 constexpr int pingSeconds = 5;
 
@@ -555,8 +557,12 @@ private:
         const auto name = Trim(text("nickname"));
         const auto session = ValidSession(text("sessionToken")) ? text("sessionToken") : std::string();
         const auto protocol = message.find("hostProtocol");
-        const auto canHost = message.find("canHost");
-        const ClientInfo info{text("platform"), canHost != message.end() && *canHost == true};
+        const auto says = [&](const char* key, const Json& value) {
+            const auto field = message.find(key);
+            return field != message.end() && *field == value;
+        };
+        const ClientInfo info{text("platform"), says("canHost", true),
+            says("canHostWasm", true) && says("wasmApiVersion", wasmApiVersion)};
         if (protocol == message.end() || *protocol != 1 || text("mapVersion") != "stage9") {
             refuse("unsupported_client");
         } else if (!rooms.count(roomId)) {

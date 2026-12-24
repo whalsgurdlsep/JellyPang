@@ -403,7 +403,8 @@ void ServerRoom::PrepareMatch(TimePoint now)
         assignment.update({{"room", rules.Id()}, {"roomId", rules.Id()}, {"hostId", serverId},
             {"config", JellyCore::Encode(config)}, {"players", Json::array()}});
         if (match->relay) {
-            assignment.update({{"hostKind", "app"}, {"hostId", match->relay->JudgeId()}});
+            assignment.update({{"hostKind", options.hostPolicy == HostPolicy::WebOnly ? "web_wasm" : "app"},
+                {"hostId", match->relay->JudgeId()}});
         }
         for (const auto& player : plan.players) {
             assignment["players"].push_back({{"id", player.id}, {"name", player.name}});
@@ -423,7 +424,8 @@ void ServerRoom::PrepareMatch(TimePoint now)
         }
         callbacks.log(rules.Id() + ": prepared " + plan.matchId + " (" + plan.mode + ", " +
             std::to_string(plan.players.size()) + " players, judged by " +
-            (match->relay ? "the app of " + match->relay->JudgeId() : "the server") + ")");
+            (!match->relay ? "the server" : (options.hostPolicy == HostPolicy::WebOnly ? "the browser of " : "the app of ") +
+                match->relay->JudgeId()) + ")");
     } catch (const std::exception& error) {
         callbacks.log(rules.Id() + ": cannot prepare a match: " + error.what());
         rules.CancelMatch(plan.generation, "server_error", now);

@@ -110,10 +110,11 @@ int main(int argc, char** argv)
                 file.emplace(value);
             } else if (option == "--host-policy") {
                 const auto policy = value.u8string();
-                if (policy != "internal" && policy != "app") {
+                if (policy != "internal" && policy != "app" && policy != "web") {
                     throw Usage{};
                 }
-                settings.hostPolicy = policy == "app" ? JellyServer::HostPolicy::AppOnly : JellyServer::HostPolicy::Internal;
+                settings.hostPolicy = policy == "app" ? JellyServer::HostPolicy::AppOnly :
+                    policy == "web" ? JellyServer::HostPolicy::WebOnly : JellyServer::HostPolicy::Internal;
             } else if (option == "--match-seconds") {
                 settings.matchSeconds = Number(value.u8string(), 1, 3600);
             } else {
@@ -151,7 +152,7 @@ int main(int argc, char** argv)
         return interrupted ? 0 : 1;
     } catch (const Usage&) {
         std::cerr << "Usage: JellyGameServer [--port <1-65535>] [--host <IPv4>] [--content <folder>] "
-                     "[--log <folder>] [--host-policy <internal|app>] [--match-seconds <1-3600, for testing>]\n";
+                     "[--log <folder>] [--host-policy <internal|app|web>] [--match-seconds <1-3600, for testing>]\n";
         return 2;
     } catch (const std::exception& error) {
         std::cerr << "JellyGameServer: " << error.what() << '\n';

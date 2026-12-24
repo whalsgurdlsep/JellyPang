@@ -13,7 +13,11 @@ enum class HostPolicy {
     Internal,
     // The Windows or Android app that has been in the room the longest. Without one no match starts.
     // The server cannot tell whether an app judges honestly, so this is for people who trust each other.
-    AppOnly
+    AppOnly,
+    // Among people who all play on the web, the browser that has been in the room the longest and can run
+    // the C++ core as WebAssembly. With anyone else in the room, or without such a browser, no match starts.
+    // It is for people who trust each other too.
+    WebOnly
 };
 
 // Limits for a player who judges.
@@ -27,7 +31,10 @@ struct RelayLimits {
 // What a client says about itself when it joins.
 struct ClientInfo {
     std::string platform;
+    // An app that can judge. Browsers never say so.
     bool canHost = false;
+    // A browser that can judge with a WebAssembly module this server knows.
+    bool canHostWasm = false;
 };
 
 struct HostChoice {
