@@ -15,6 +15,9 @@ public:
 
     void QueueJump();
 
+    // Numbers the next input after those the match has already seen from this player.
+    void ContinueAfter(Counter sequence, Counter jumpId);
+
     PlayerInput Build();
 
 private:

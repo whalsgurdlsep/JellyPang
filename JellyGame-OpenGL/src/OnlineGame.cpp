@@ -23,6 +23,36 @@ std::string Nickname()
     return "JELLY" + std::to_string(1000 + std::random_device{}() % 9000);
 }
 
+// The server lets only an app on one of these judge a match.
+#ifdef __ANDROID__
+constexpr const char* platform = "android";
+#else
+constexpr const char* platform = "windows";
+#endif
+
+std::string AbortNotice(const std::string& reason)
+{
+    if (reason == "host_left") {
+        return "THE HOST LEFT";
+    }
+    if (reason == "host_stalled") {
+        return "THE HOST STOPPED RESPONDING";
+    }
+    return reason == "no_eligible_host" ? "NO APP CAN HOST THIS MATCH" : "MATCH ABORTED";
+}
+
+// 128 random bits. The operating system provides them on Windows and Android.
+std::string SessionToken()
+{
+    constexpr auto digits = "0123456789abcdef";
+    std::random_device random;
+    std::string token;
+    while (token.size() < 32) {
+        token += digits[random() % 16];
+    }
+    return token;
+}
+
 std::string DisplayName(const std::string& name, const std::string& id)
 {
     // The exported HUD atlas only contains Latin letters, numbers and basic punctuation.
@@ -42,35 +72,80 @@ OnlineGame::OnlineGame(ClientSessionController& sessions, StageAsset::ContentSou
     }
 }
 
-void OnlineGame::Disconnect(std::string reason)
+OnlineGame::~OnlineGame()
+{
+    Leave();
+}
+
+void OnlineGame::Leave()
+{
+    if (transport && !localId.empty()) {
+        // Without this message the server would keep the place of this player for a return.
+        transport->Send(server, Json{{"type", "leave"}}.dump());
+    }
+}
+
+void OnlineGame::CloseConnection()
 {
     match.reset();
     transport.reset();
     sessions.StopSession();
     server = 0;
     seen.clear();
-    rooms.clear();
-    modes.clear();
     lobby = {};
-    editingName = false;
-    draftName.clear();
     localId.clear();
-    room.clear();
-    mode.clear();
     phase.clear();
-    roomIndex = 0;
     ready = pending = false;
     panel.action.clear();
     nextPing = {};
     outstandingPing.reset();
     transit = {};
+}
+
+void OnlineGame::Disconnect(std::string reason)
+{
+    Leave();
+    CloseConnection();
+    reconnection.reset();
+    sessionToken.clear();
+    rooms.clear();
+    modes.clear();
+    editingName = false;
+    draftName.clear();
+    room.clear();
+    mode.clear();
+    roomIndex = 0;
     notice = std::move(reason);
+}
+
+// The server goes on with the match and lets the player with the same session token continue in it.
+void OnlineGame::StartReconnecting(TimePoint now)
+{
+    CloseConnection();
+    notice.clear();
+    if (!reconnection) {
+        reconnection = Reconnection{now + std::chrono::milliseconds(JellyCore::RoomFlow::rejoinMs), now};
+    }
+}
+
+void OnlineGame::Reconnect(TimePoint now)
+{
+    if (now >= reconnection->until) {
+        throw OnlineError("CONNECTION LOST");
+    }
+    if (now >= reconnection->nextAttempt) {
+        // A new transport also notices that the phone has moved to another network.
+        transport = std::make_unique<RoomTransport>(address);
+        server = transport->ConnectServer();
+        lastReply = now;
+        reconnection->nextAttempt = now + 1s;
+    }
 }
 
 void OnlineGame::Send(const Json& message)
 {
     if (!transport->Send(server, message.dump())) {
-        throw OnlineError("ROOM SEND FAILED");
+        throw ConnectionError("ROOM SEND FAILED");
     }
 }
 
@@ -98,7 +173,7 @@ void OnlineGame::Act(const std::string& action, TimePoint now)
         sessions.StopSession();
         notice.clear();
     } else if (action == "back") {
-        const bool exit = !transport;
+        const bool exit = !transport && !reconnection;
         Disconnect({});
         panel.active = !exit;
     } else if (!transport) {
@@ -134,6 +209,7 @@ void OnlineGame::Act(const std::string& action, TimePoint now)
             roomIndex = (roomIndex + 1) % rooms.size();
         } else if (action == "join" && !rooms.empty() && rooms.at(roomIndex).joinable) {
             room = rooms.at(roomIndex).id;
+            sessionToken = SessionToken();
             server = transport->ConnectServer();
             lastReply = now;
             notice = "JOINING";
@@ -168,7 +244,7 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
         throw OnlineError("CONTROL QUEUE FULL");
     }
     if (event.kind == Kind::Closed && event.socket == server) {
-        throw OnlineError(localId.empty() ? "JOIN FAILED" : "CONNECTION LOST");
+        throw ConnectionError(localId.empty() ? "JOIN FAILED" : "CONNECTION LOST");
     }
     if (event.kind == Kind::Modes) {
         for (const auto& item : data.at("modes")) {
@@ -207,12 +283,13 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
         }
     } else if (event.kind == Kind::Open) {
         Send({{"type", "join"}, {"room", room}, {"nickname", nickname}, {"clientType", "game"},
-            {"hostProtocol", 1}, {"mapVersion", "stage9"}, {"canHost", true}});
+            {"hostProtocol", 1}, {"mapVersion", "stage9"}, {"canHost", true},
+            {"platform", platform}, {"sessionToken", sessionToken}});
     } else if (event.kind == Kind::Message) {
         const std::string type = data.at("type");
         if (type == "error") {
             if (localId.empty() || match) {
-                throw OnlineError("ROOM DENIED");
+                throw OnlineError(reconnection ? "COULD NOT REJOIN" : "ROOM DENIED");
             }
             notice = "REQUEST DENIED";
         } else if (type == "pong") {
@@ -238,6 +315,9 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
                 localId = data.at("playerId").get<std::string>();
                 lastReply = now;
                 notice.clear();
+                if (std::exchange(reconnection, {}) && data.value("phase", "") != "playing") {
+                    notice = "THE MATCH IS OVER";
+                }
             }
             const bool returning = lobby.ReturnsToRoom();
             lobby.Receive(data, now - event.queued, transit);
@@ -285,11 +365,14 @@ void OnlineGame::Receive(const NetworkEvent& event, TimePoint now)
                 data.at("matchId") == match->Config().matchId && data.at("hostGeneration") == match->Generation()) {
                 match.reset();
                 notice = type == "route_denied" ? "ROUTE DENIED" :
-                    type == "host_revoked" ? "HOST AUTHORITY LOST" : "MATCH ABORTED";
+                    type == "host_revoked" ? "HOST AUTHORITY LOST" : AbortNotice(data.value("reason", ""));
                 ready = false;
             } else {
                 match->Handle(event, now);
             }
+        } else if (type == "match_aborted" && data.value("reason", "") == "no_eligible_host") {
+            // The match ends before anyone is assigned to it.
+            notice = AbortNotice("no_eligible_host");
         }
     }
 }
@@ -466,6 +549,12 @@ void OnlineGame::Show(TimePoint now)
         button("del", "DEL");
         button("clear", "CLEAR");
         button("done", "DONE", true);
+    } else if (reconnection) {
+        const auto limit = std::chrono::milliseconds(JellyCore::RoomFlow::rejoinMs);
+        const auto remaining = std::max(0ms, std::chrono::duration_cast<std::chrono::milliseconds>(reconnection->until - now));
+        panel.title = "RECONNECTING";
+        panel.detail = "YOUR PLACE IS KEPT FOR " + std::to_string((remaining.count() + 999) / 1000) + "S";
+        panel.progress = std::min(1.0f, remaining.count() / float(limit.count()));
     } else if (!transport) {
         panel.title = "LAN SERVER";
         panel.detail = address;
@@ -529,7 +618,7 @@ void OnlineGame::Show(TimePoint now)
             panel.hud = MakeOnlineHud(sessions.GetWorldView());
         }
     }
-    button("back", transport ? "LEAVE" : "BACK");
+    button("back", transport || reconnection ? "LEAVE" : "BACK");
 }
 
 void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assetsReady,
@@ -542,12 +631,15 @@ void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assets
         if (!panel.action.empty()) {
             Act(std::exchange(panel.action, {}), now);
         }
+        if (reconnection && !transport) {
+            Reconnect(now);
+        }
         if (transport) {
             for (const auto& event : transport->Poll()) {
                 Receive(event, now);
             }
             if (server && now - lastReply >= 6s) {
-                throw OnlineError(localId.empty() ? "JOIN TIMEOUT" : "SERVER TIMEOUT");
+                throw ConnectionError(localId.empty() ? "JOIN TIMEOUT" : "SERVER TIMEOUT");
             }
             if (!localId.empty() && now >= nextPing) {
                 // Loading a host in Receive can take longer than the entire start
@@ -563,6 +655,12 @@ void OnlineGame::Update(TimePoint now, const StageTwo::Input& input, bool assets
             } else if (match) {
                 match->Update(now, input, assetsReady, report);
             }
+        }
+    } catch (const ConnectionError& error) {
+        if (reconnection || (match && match->KeepsPlace())) {
+            StartReconnecting(now);
+        } else {
+            Disconnect(error.what());
         }
     } catch (const OnlineError& error) {
         Disconnect(error.what());
@@ -588,7 +686,12 @@ void OnlineGame::UpdateUnfocused(TimePoint now)
 
 void OnlineGame::Background()
 {
-    if (server) {
+    if (reconnection || (match && match->KeepsPlace())) {
+        // The system may stop the connection at any time from now on. Close it, and come back with the app.
+        const auto now = std::chrono::steady_clock::now();
+        StartReconnecting(now);
+        Show(now);
+    } else if (server) {
         try {
             if (match) {
                 match->Notify("app_background");
@@ -597,7 +700,7 @@ void OnlineGame::Background()
             }
         } catch (const std::exception&) {
         }
-        // The current server cannot restore a lease after suspension.
+        // Nobody keeps a place in the lobby, and a match cannot go on without the app that judges it.
         Disconnect("SESSION INTERRUPTED");
         Show(std::chrono::steady_clock::now());
     }

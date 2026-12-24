@@ -4,7 +4,7 @@ Unity로 제작한 JellyGame을 C++17로 이식하는 프로젝트입니다. Win
 
 ## 현재 개발 상태
 
-**2026년 12월 24일 · 멀티플레이 기준 확정**　방 입장, 준비, 투표, 룰렛, 시작·결과와 네 모드 판정은 [JellyPang 웹 기준 사양](docs/CPP_공통_게임_코어/웹_기준_멀티플레이_확정_사양.md)을 따릅니다. [S22 실기기 검증](docs/CPP_공통_게임_코어/웹_기준_멀티플레이_S22_검증.md)은 전용 서버 패치와 Node 시험 참가자를 사용했습니다. 기본 웹의 전용 서버 어댑터와 실제 앱·브라우저 간 검증이 남았습니다.
+**2026년 12월 24일 · 멀티플레이 기준 확정**　방 입장, 준비, 투표, 룰렛, 시작·결과와 네 모드 판정은 [JellyPang 웹 기준 사양](docs/CPP_공통_게임_코어/웹_기준_멀티플레이_확정_사양.md)을 따릅니다. [S22 실기기 검증](docs/CPP_공통_게임_코어/웹_기준_멀티플레이_S22_검증.md)은 전용 서버 패치와 Node 시험 참가자를 사용했습니다. 기본 웹을 C++ 서버에 연결했고, Windows 앱과 Chrome이 한 방에서 잡아먹기와 클래식을 연달아 완주했습니다. 실기기 Android 앱과 웹의 혼합 방 검증이 남았습니다.
 
 [서버 개발자 가이드와 기준 시험](docs/CPP_공통_게임_코어/JellyGameServer_AppHost_구현_가이드.md)에서 서버 `7408119`의 판정 흐름, 6~8단계 앱 호스트 연동, 9단계 웹 WASM 호스트 연동, 10단계 자동 선정 절차를 확인할 수 있습니다.
 
@@ -68,6 +68,33 @@ cmake --build --preset vs2022-x64-release
 타이틀이 표시되면 아무 키를 누르고 메인 메뉴에서 **Start**를 선택합니다. 실행 파일을 더블클릭해 바로 시작하려면 추출한 `content` 폴더를 `build\vs2022-x64\Release\content`로 복사합니다.
 
 게임 창을 열지 않고 맵, UI, 오디오와 게임 진행을 검증하려면 위 실행 명령의 `--stage5-play`를 `--stage5-verify`로 바꿉니다. 검증에 성공하면 종료 코드가 `0`입니다.
+
+### 게임 서버 빌드 및 실행
+
+`JellyGameServer`는 방, 투표, 룰렛을 관리하고 C++ 공통 코어로 네 모드를 판정합니다. 접속 주소는 `ws://<서버 주소>:5000/ws/jelly`입니다. 앱은 **ONLINE**에서, JellyPang 웹은 아래 방법으로 접속하며 같은 방에서 함께 경기합니다. `STAGE7_DEPENDENCIES`에는 `JoltPhysics-5.7.0`의 상위 폴더를 지정합니다.
+
+```powershell
+cmake --preset vs2022-x64 -B build/server-only -DJELLYGAME_USE_JOLT=ON -DJELLYGAME_BUILD_CLIENT=OFF -DBUILD_TESTING=OFF "-DSTAGE7_DEPENDENCIES=$PWD/build/stage7"
+cmake --build build/server-only --config Release --target JellyGameServer
+& .\build\server-only\hosts\server\Release\JellyGameServer.exe
+```
+
+판정에 필요한 데이터 35개는 [hosts/server/content](hosts/server/content)에 있고 빌드할 때 실행 파일 옆으로 복사됩니다. 맵을 바꾸면 [목록](tests/fixtures/core/content-manifest.txt)에 있는 파일을 함께 갱신합니다. 옵션은 `--host`, `--port`, `--content`, `--log`와 시험용 `--match-seconds`입니다.
+
+이 서버는 웹 파일을 제공하지 않으므로 웹은 Vite 개발 서버로 엽니다. `VITE_SERVER_URL`을 생략하면 `http://localhost:5000`에 연결합니다. 기존 중계 서버도 5000번 포트를 사용하므로 둘 중 하나만 실행하거나 `--port`를 바꿉니다.
+
+```powershell
+Set-Location ..\JellyGameWeb-main
+$env:VITE_SERVER_URL = 'http://<서버 주소>:5000'
+npm.cmd install
+npm.cmd run dev
+```
+
+웹은 서버의 첫 응답으로 서버 종류를 구분합니다. `welcome`이면 입력만 보내고 서버가 판정한 상태를 그리며, `relay_welcome`이면 기존 중계 방식으로 동작합니다.
+
+- **방 이름**: `POST /api/rooms`에 `{"name": "이름"}`을 보냅니다. 24자까지 쓸 수 있고, 같은 이름의 방이 있으면 그 방을 돌려줍니다. 만든 뒤 아무도 들어오지 않은 방은 60초 뒤 사라집니다.
+- **재접속**: `join`에 `sessionToken`(영문, 숫자, `_`, `-` 8~64자)을 넣은 참가자는 경기 중 연결이 끊겨도 60초 안에 같은 값으로 돌아올 수 있습니다. 직접 나간 참가자(`leave`)는 돌아올 수 없습니다. 웹은 새로고침해도 돌아오고, 앱은 연결이 끊기거나 백그라운드에 다녀와도 자동으로 돌아옵니다. 앱을 완전히 종료하면 돌아올 수 없습니다.
+- **이모티콘**: 웹에서 보내고 볼 수 있습니다. 앱에는 이모티콘 화면이 없습니다.
 
 ### VS Code에서 구성 및 빌드
 

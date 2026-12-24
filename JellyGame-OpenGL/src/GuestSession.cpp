@@ -35,10 +35,15 @@ std::optional<PlayerInput> GuestSession::BuildInput()
 bool GuestSession::ReceiveSnapshot(
     const WorldSnapshot& snapshot)
 {
-    if (std::none_of(snapshot.players.begin(), snapshot.players.end(),
-            [this](const auto& player) { return player.id == localPlayerId; }) ||
-        !history.Accept(snapshot)) {
+    const auto local = std::find_if(snapshot.players.begin(), snapshot.players.end(),
+        [this](const auto& player) { return player.id == localPlayerId; });
+    if (local == snapshot.players.end() || !history.Accept(snapshot)) {
         return false;
+    }
+
+    if (!latestSnapshot) {
+        // A player who comes back to a running match has sent inputs before.
+        inputBuilder.ContinueAfter(local->lastSequence, local->lastJumpId);
     }
 
     latestSnapshot = snapshot;

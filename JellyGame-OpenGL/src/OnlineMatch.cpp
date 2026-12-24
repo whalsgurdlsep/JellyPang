@@ -36,7 +36,7 @@ OnlineMatch::OnlineMatch(RoomTransport& transport, SocketId server, ClientSessio
     std::chrono::milliseconds transit)
     : transport(transport), server(server), sessions(sessions), config(ReadConfig(assignment.at("config"))),
       generation(Number(assignment.at("hostGeneration"))), localId(localId), hostId(assignment.at("hostId")),
-      assigned(now), transit(transit)
+      serverRelays(assignment.contains("hostKind")), assigned(now), transit(transit)
 {
     if (config.matchId != assignment.at("matchId") || !generation || config.mapVersion != "stage9" ||
         config.rulesVersion != config.mode + "-1" || !assignment.at("players").is_array()) {
@@ -52,7 +52,7 @@ OnlineMatch::OnlineMatch(RoomTransport& transport, SocketId server, ClientSessio
         }
     }
     // The dedicated authority is the only host that has no player in the roster.
-    const bool validHost = hostId == "server" ? !players.count(hostId) : players.count(hostId) != 0;
+    const bool validHost = ServerJudges() ? !players.count(hostId) : players.count(hostId) != 0;
     if (!validHost || !players.count(localId) || players.size() < 2) {
         throw std::invalid_argument("Incomplete roster");
     }
@@ -65,7 +65,8 @@ OnlineMatch::OnlineMatch(RoomTransport& transport, SocketId server, ClientSessio
             }
         }
         auto message = Control("host_endpoint");
-        const auto endpoint = transport.Listen();
+        // Opening a port can make the system ask the player for permission. Do so only if someone will use it.
+        const auto endpoint = serverRelays ? std::nullopt : transport.Listen();
         message["available"] = endpoint.has_value();
         if (endpoint) {
             message["address"] = *endpoint;
@@ -130,7 +131,7 @@ Json OnlineMatch::Control(const std::string& type) const
 void OnlineMatch::SendServer(const Json& data)
 {
     if (!transport.Send(server, data.dump())) {
-        throw OnlineError("ROOM SEND FAILED");
+        throw ConnectionError("ROOM SEND FAILED");
     }
 }
 
@@ -202,7 +203,8 @@ void OnlineMatch::Handshake(const NetworkEvent& event, TimePoint now)
 void OnlineMatch::Command(const Json& data, TimePoint now, TimePoint received)
 {
     const std::string type = data.at("type");
-    if (type == "match_start" && ready && !start) {
+    // The server repeats the start for a player who comes back to a running match, before the world is ready.
+    if (type == "match_start" && (ready || KeepsPlace()) && !start) {
         start = received + Delay(data, "startAtMs", transit);
         return;
     }
@@ -384,7 +386,7 @@ void OnlineMatch::Handle(const NetworkEvent& event, TimePoint now)
     }
     const auto& type = data.at("type");
     if (type == "player_input" || type == "world_snapshot" || type == "snapshot_chunk" || type == "game_event") {
-        if (!start || Finished() || (now < *start && (IsHost() || type == "game_event"))) {
+        if (!start || !ready || Finished() || (now < *start && (IsHost() || type == "game_event"))) {
             return;
         }
         // A single invalid peer frame can also arrive over the shared room socket.
@@ -407,6 +409,9 @@ void OnlineMatch::Broadcast(Json body, TimePoint now, Destinations targets)
 {
     // Version zero is a single copy for the server, which stamps each relay route.
     std::map<Counter, std::vector<std::string>> destinations;
+    if (targets.relay && serverRelays) {
+        destinations.try_emplace(0);
+    }
     for (const auto& [id, route] : routes) {
         if (targets.relay && route.Path() == Route::Relay) {
             destinations.try_emplace(0);
@@ -446,7 +451,7 @@ void OnlineMatch::ResetSnapshots(TimePoint now)
 void OnlineMatch::SendSnapshot(TimePoint now)
 {
     const auto& snapshot = *sessions.Snapshot();
-    bool hasDirect = false, hasRelay = false, newJump = false;
+    bool hasDirect = false, hasRelay = serverRelays, newJump = false;
     // An accepted input can still be waiting for a physics step. Only the snapshot
     // can acknowledge it, including when a later movement packet has arrived.
     for (const auto& player : snapshot.players) {
@@ -574,7 +579,7 @@ void OnlineMatch::Update(TimePoint now, const StageTwo::Input& input, bool asset
     if (!start && now - assigned > 60s) {
         throw OnlineError("START TIMEOUT");
     }
-    if (!start || now < *start) {
+    if (!start || !ready || now < *start) {
         return;
     }
     if (!started) {

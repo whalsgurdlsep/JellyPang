@@ -1,0 +1,44 @@
+#pragma once
+
+#include "RoomRules.h"
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace JellyServer {
+// Who judges the matches of a room. The server decides this, never a client.
+enum class HostPolicy {
+    // The server runs every world itself.
+    Internal,
+    // The Windows or Android app that has been in the room the longest. Without one no match starts.
+    // The server cannot tell whether an app judges honestly, so this is for people who trust each other.
+    AppOnly
+};
+
+// Limits for a player who judges.
+struct RelayLimits {
+    // Without a newer state for this long the match ends. A guest gives up after 12 seconds, so this comes first.
+    std::chrono::milliseconds state{8000};
+    // How long the separate result may stay behind the last state.
+    std::chrono::milliseconds result{3000};
+};
+
+// What a client says about itself when it joins.
+struct ClientInfo {
+    std::string platform;
+    bool canHost = false;
+};
+
+struct HostChoice {
+    // Empty if nobody can judge.
+    std::string playerId;
+    // For the server log: why each of the others was passed over.
+    std::string reason;
+};
+
+// Picks the judge among the fixed players of one match, listed in the order they joined.
+// The policy Internal needs no choice.
+HostChoice SelectHost(HostPolicy policy, const std::vector<MatchPlan::Player>& players,
+    const std::map<std::string, ClientInfo>& clients);
+}
