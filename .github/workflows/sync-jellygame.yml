@@ -1,0 +1,46 @@
+name: Sync JellyGame-OpenGL
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [jellygame-updated]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-jellygame.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-jellygame-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'whalsgurdlsep/JellyPang' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+      - name: Import tracked files from the public main branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_url=https://github.com/hun1hun1/JellyGame-OpenGL.git
+          remote_sha=$(git ls-remote --exit-code "$source_url" refs/heads/main | cut -f1)
+          if [[ "$remote_sha" == "$(head -1 .github/jellygame-sync)" ]]; then
+            echo "Already checked $remote_sha"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 "$source_url" refs/heads/main
+          bash .github/sync-jellygame.sh "$(git rev-parse FETCH_HEAD)"
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Sync JellyGame-OpenGL from $(git rev-parse FETCH_HEAD)"
+            git push origin HEAD:main
+          fi
