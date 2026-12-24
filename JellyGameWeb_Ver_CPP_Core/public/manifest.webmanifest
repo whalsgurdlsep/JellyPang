@@ -1,0 +1,9 @@
+{
+  "name": "젤리팡 아일랜드",
+  "short_name": "JellyGame",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0d0705",
+  "theme_color": "#0d0705"
+}
