@@ -108,6 +108,24 @@ void VerifyNewMatch()
     Require(frame.jumpId == 0, "Jump ID was not reset");
     Require(!frame.jumpPressed, "Previous jump leaked");
 }
+
+void VerifyContinuation()
+{
+    SessionInput input("match-1");
+
+    input.ContinueAfter(40, 2);
+    input.Sample(glm::vec2(0, 0), true);
+
+    const auto frame = input.Build();
+
+    Require(
+        frame.sequence == 41 && frame.jumpId == 3 && frame.jumpPressed,
+        "Input does not follow the earlier ones");
+
+    input.ContinueAfter(7, 1);
+
+    Require(input.Build().sequence == 42, "Sequence went back");
+}
 }
 
 int main()
@@ -118,6 +136,7 @@ int main()
         VerifyJump();
         VerifyShortJump();
         VerifyNewMatch();
+        VerifyContinuation();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

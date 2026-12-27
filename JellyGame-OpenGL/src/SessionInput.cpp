@@ -1,6 +1,7 @@
 
 #include "SessionInput.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -29,6 +30,12 @@ void SessionInput::Sample(glm::vec2 axes, bool jumpHeld)
 void SessionInput::QueueJump()
 {
     pendingJump = true;
+}
+
+void SessionInput::ContinueAfter(Counter sequence, Counter jumpId)
+{
+    this->sequence = std::max(this->sequence, sequence);
+    this->jumpId = std::max(this->jumpId, jumpId);
 }
 
 PlayerInput SessionInput::Build()

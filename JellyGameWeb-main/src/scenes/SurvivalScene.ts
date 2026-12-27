@@ -7,7 +7,7 @@ import type {
   SceneId,
   SurvivalCameraOutput,
 } from './types.ts';
-import { renderUiOnly, syncServerClock } from './WorldPlaySceneBase.ts';
+import { buildPlayInput, renderUiOnly, syncServerClock } from './WorldPlaySceneBase.ts';
 
 export class SurvivalScene implements IGameScene {
   readonly id: SceneId = 'survival';
@@ -50,11 +50,19 @@ export class SurvivalScene implements IGameScene {
     ctx.audio.setFootsteps(false, false);
 
     const plays = ctx.ui.playsGame() && !input.restarting;
-    ctx.mobileControls.setGameplayActive(plays);
-    const touch = ctx.mobileControls.consumeInput();
-
     const sv = ctx.mp.survival;
     const sl = ctx.mp.survivalLocal;
+    const { serverJudged } = ctx.mp;
+    if (serverJudged) {
+      // The bridge fills survivalLocal from the server's state. Only the camera below is computed here.
+      if (ctx.mp.serverFrame) ctx.received.show(ctx.mp.serverFrame, input.rawSeconds);
+      const { axes, jump } = buildPlayInput(ctx, input, plays && !!sl?.alive);
+      ctx.mp.onServerInput?.(axes.x, axes.y, jump);
+    } else {
+      ctx.mobileControls.setGameplayActive(plays);
+    }
+    const touch = ctx.mobileControls.consumeInput();
+
     if (plays && sv && sl) {
       const dt = Math.min(0.1, Math.max(0.001, input.rawSeconds));
       const tiles = Array.isArray(sv.tiles) ? sv.tiles : [];
@@ -63,7 +71,7 @@ export class SurvivalScene implements IGameScene {
       const halfTile = tileSize * 0.5 + 0.55;
       const floorY = sv.floorY || 0;
 
-      if (sl.alive) {
+      if (sl.alive && !serverJudged) {
         const bump = ctx.localBump;
         const bumpStunned = bump.stunUntilMs > input.now;
 

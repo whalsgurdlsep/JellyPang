@@ -11,6 +11,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The server is out of reach. It may still keep this player's place in the match.
+class ConnectionError : public OnlineError {
+public:
+    using OnlineError::OnlineError;
+};
+
 // Counts complete snapshots accepted by the guest, not individual WebSocket fragments.
 struct SnapshotReceipt {
     Counter count = 0;
@@ -31,6 +37,9 @@ public:
     void SetTransit(std::chrono::milliseconds value) { transit = value; }
     std::optional<TimePoint> StartAt() const { return start; }
     bool IsHost() const { return localId == hostId; }
+    bool ServerJudges() const { return hostId == "server"; }
+    // The server lets this player continue the match after a lost connection.
+    bool KeepsPlace() const { return ServerJudges() || (serverRelays && !IsHost()); }
     bool RoutesReady() const;
     bool Playing() const { return started && sessions.Snapshot() && !Finished() && !finalDeadline; }
     const JellyCore::MatchResult* Result() const;
@@ -66,6 +75,8 @@ private:
     const JellyCore::MatchConfig config;
     const Counter generation;
     const std::string localId, hostId;
+    // The server passes everything on and checks the judge, so it needs every state itself.
+    const bool serverRelays;
     std::map<std::string, ConnectionRouter> routes;
     std::map<std::string, TimePoint> movementUntil;
     std::map<SocketId, TimePoint> unauthenticated;

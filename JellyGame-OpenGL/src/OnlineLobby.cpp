@@ -113,7 +113,7 @@ void OnlineLobby::Show(OnlinePanel& panel, const std::vector<std::string>& modes
             panel.progress = std::clamp(remaining / float(readyMs), 0.0f, 1.0f);
             panel.detail += "   VOTE IN " + seconds;
         }
-        if (!CanReady()) {
+        if (!CanReady() && panel.notice.empty()) {
             panel.notice = "WAITING FOR ANOTHER PLAYER";
         } else {
             panel.buttons.push_back({"ready", ready ? "CANCEL READY" : "READY", ready});

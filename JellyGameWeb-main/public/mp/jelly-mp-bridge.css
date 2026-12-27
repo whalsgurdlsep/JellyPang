@@ -510,6 +510,50 @@
   color: #fde68a;
 }
 
+.mp-standings {
+  list-style: none;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mp-standing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mp-standing.me {
+  background: rgba(253, 224, 71, 0.16);
+  color: #fef08a;
+}
+
+.mp-standing-rank {
+  min-width: 30px;
+  font-weight: 800;
+}
+
+.mp-standing-name {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-standing-score {
+  min-width: 56px;
+  text-align: right;
+}
+
 .mp-btn-ready {
   padding: 11px 22px;
   font-size: 14px;

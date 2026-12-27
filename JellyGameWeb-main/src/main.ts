@@ -1,6 +1,7 @@
 import './style.css';
 import { AudioEngine } from './engine/AudioEngine.ts';
 import { ContentLoader } from './engine/ContentLoader.ts';
+import { LocalWorld } from './engine/DrawnWorld.ts';
 import { Game, type PlaySceneGameJson } from './engine/Game.ts';
 import type { JellyJson, PlayMapJson, WorldJellyTuple } from './engine/PhysicsWorld.ts';
 import {
@@ -32,7 +33,8 @@ import {
   type VisualSettingsJson,
 } from './engine/WebGLRenderer.ts';
 import { SceneManager } from './scenes/SceneManager.ts';
-import { applyPendingRejoinRestore } from './scenes/WorldPlaySceneBase.ts';
+import { ReceivedWorld } from './scenes/ReceivedWorld.ts';
+import { applyPendingRejoinRestore, drawnWorld } from './scenes/WorldPlaySceneBase.ts';
 import type { CameraState, JellyDraw, MultiplayerSyncState, SceneContext } from './scenes/types.ts';
 
 interface WorldEntryJson {
@@ -585,6 +587,12 @@ async function bootstrap(): Promise<void> {
   scene.player.castShadows = false;
   const sceneContext: SceneContext = {
     game,
+    local: new LocalWorld(game),
+    received: new ReceivedWorld(
+      scene.jellies.map((jelly) => jelly.id),
+      game.getSession().getState(),
+      game.createCamera()
+    ),
     renderer,
     ui,
     audio,
@@ -621,6 +629,10 @@ async function bootstrap(): Promise<void> {
     legacySuspendWorldRender: false,
     mp: {
       connected: false,
+      reconnecting: false,
+      serverJudged: false,
+      serverFrame: null,
+      onServerInput: null,
       isHost: false,
       myId: null,
       phase: 'waiting',
@@ -678,7 +690,7 @@ async function bootstrap(): Promise<void> {
     ui.setViewportScale(canvasScale);
 
     // Advance UI loading transition if user tabbed out right after pressing START
-    const gState = game.getSession().getState();
+    const gState = drawnWorld(sceneContext).getStatus();
     const command = ui.update(
       {
         point: { x: 0, y: 0 },
@@ -777,7 +789,7 @@ async function bootstrap(): Promise<void> {
       focused: document.hasFocus(),
     };
 
-    const gState = game.getSession().getState();
+    const gState = drawnWorld(sceneContext).getStatus();
     const command = ui.update(screenInput, rawSeconds, gState.outcome === Outcome.Failing);
     const menuOpen = isMenuOverlayScreen(ui.getScreen());
     canvas.classList.toggle('menu-overlay-active', menuOpen);
@@ -787,7 +799,8 @@ async function bootstrap(): Promise<void> {
       if (showRes) syncResolutionUi();
     }
 
-    if (command === Command.Restart && !restarting) {
+    // A room of the game server has nothing to restart here: its world only exists on the server.
+    if (command === Command.Restart && !restarting && !sceneContext.mp.serverJudged) {
       restarting = true;
       sceneContext.isRestarting = true;
       seed = (seed + 1) >>> 0;
@@ -886,10 +899,10 @@ async function bootstrap(): Promise<void> {
   (window as unknown as Record<string, unknown>).__jellyDebug = {
     getScreen: () => ui.getScreen(),
     isRestarting: () => restarting,
-    getStatus: () => game.getSession().getState(),
-    getPlayerPos: () => game.getPlayer().getPosition(),
+    getStatus: () => drawnWorld(sceneContext).getStatus(),
+    getPlayerPos: () => drawnWorld(sceneContext).getPlayerPosition(),
     getPlayerVisual: () => playerVisual.getDebugState(),
-    isSteppingMilk: () => game.getPhysics().isSteppingMilk(),
+    isSteppingMilk: () => drawnWorld(sceneContext).isSteppingMilk(),
     getStats: () => renderer.getStats(),
     getUploadStats: () => renderer.getUploadStats(),
     getProfilerSnapshot: () => profiler.getSnapshot(),
@@ -941,6 +954,8 @@ async function bootstrap(): Promise<void> {
       sceneContext.legacySuspendWorldRender = Boolean(suspend);
     },
     getActiveScene: () => sceneManager.getActiveSceneId(),
+    /** Plays the sounds and screen effects of an event that the game server reported. */
+    playServerEvent: (kind: string) => ui.handleEvent(kind),
     getSceneList: () => sceneManager.listScenes(),
     syncMultiplayer: (mp: Partial<MultiplayerSyncState>) => {
       sceneManager.syncMultiplayer(mp);

@@ -10,6 +10,8 @@ namespace JellyCore::RoomFlow {
 inline constexpr int readyMs = 5000, voteMs = 10000, finalVoteMs = 1500;
 inline constexpr int rouletteMs = 4500, spinMs = 3400, countdownMs = 3400, resultsMs = 5000;
 inline constexpr std::size_t nicknameLimit = 14;
+// How long a player who lost the connection during a match keeps the place in it.
+inline constexpr int rejoinMs = 60000;
 
 inline std::size_t RequiredReady(std::size_t players)
 {

@@ -92,6 +92,7 @@ npm.cmd run dev
   $env:VITE_SERVER_URL="http://<서버-IP>:5000"
   npm.cmd run dev
   ```
+- 서버가 경기를 판정하는 C++ 서버(`JellyGameServer`)에도 같은 방법으로 연결합니다. Windows·Android 앱과 한 방에서 경기하려면 이 서버를 사용합니다. [빌드 및 실행](JellyGame-OpenGL/README.md#게임-서버-빌드-및-실행)
 
 ### 2) 통합 실행 / 배포 (서버 단일 포트 5000 서빙)
 

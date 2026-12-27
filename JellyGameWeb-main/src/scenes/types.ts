@@ -1,12 +1,15 @@
 import type { AudioEngine } from '../engine/AudioEngine.ts';
+import type { LocalWorld } from '../engine/DrawnWorld.ts';
 import type { Game } from '../engine/Game.ts';
 import type { Mat4, Vec2, Vec3 } from '../engine/Math3D.ts';
 import type { MobileControls } from '../engine/MobileControls.ts';
 import type { MotionClipJson, PlayerVisual } from '../engine/PlayerVisual.ts';
 import type { Command, UiFlow } from '../engine/UiFlow.ts';
+import type { ColorType, MoveMode, Outcome } from '../engine/Rules.ts';
 import type { DrawSourceJson, MeshBuffer, WebGLRenderer } from '../engine/WebGLRenderer.ts';
+import type { ReceivedWorld } from './ReceivedWorld.ts';
 
-export type SceneId = 'lobby' | 'classic' | 'eat_battle' | 'survival' | 'color_paint';
+export type SceneId = 'lobby' | 'classic' | 'eat_battle' | 'survival' | 'color_paint' | 'server_match';
 
 export interface SceneDescriptor {
   id: SceneId;
@@ -151,8 +154,72 @@ export interface RejoinRestoreState {
   score: number;
 }
 
+export type ServerVector = readonly [number, number, number];
+export type ServerRotation = readonly [number, number, number, number];
+export type ServerColor = readonly [number, number, number];
+
+/** A player in a world_snapshot of the game server. Coordinates are those of the renderer. */
+export interface ServerPlayer {
+  id: string;
+  name: string;
+  position: ServerVector;
+  rotation: ServerRotation;
+  motion: MoveMode;
+  scaleBlending: boolean;
+  steppingMilk: boolean;
+  goalReached: boolean;
+  score: number;
+  stars: number;
+  level: number;
+  systemColor: ServerColor;
+  renderedColor: ServerColor;
+  judgedColor: ServerColor;
+  modelScale: number;
+  cameraSize: number;
+  scaleDepth: number;
+  outcome: Outcome;
+  targetType: ColorType;
+  targetLevel: number;
+  remaining: number;
+  failAnimationTime: number;
+  absorbedSinceGrowth: number;
+  scoreMission: boolean;
+  moveSpeed: number;
+  jumpForce: number;
+  clearRank: number;
+  deaths: number;
+  alive: boolean;
+}
+
+export interface ServerJelly {
+  id: string;
+  /** -1 for a bear of the map, which its ID identifies. Otherwise an index into map.templates. */
+  visualTemplate: number;
+  position: ServerVector;
+  rotation: ServerRotation;
+  walkTime: number;
+  walking: boolean;
+}
+
+/** One moment of a match, made by JellyServerClient.frame from the snapshots of the game server. */
+export interface ServerFrame {
+  me: ServerPlayer;
+  jellies: readonly ServerJelly[];
+  /** Column-major matrices by body or draw ID. */
+  bodies: Readonly<Record<string, readonly number[]>>;
+  rotors: Readonly<Record<string, readonly number[]>>;
+  pudding: Readonly<Record<string, number>>;
+  hidden: ReadonlySet<string>;
+}
+
 export interface MultiplayerSyncState {
   connected: boolean;
+  /** The connection to a running match was lost and is being restored. */
+  reconnecting: boolean;
+  /** The C++ game server judges this room. The local simulation must not decide anything. */
+  serverJudged: boolean;
+  serverFrame: ServerFrame | null;
+  onServerInput: ((moveX: number, moveY: number, jump: boolean) => void) | null;
   isHost: boolean;
   myId: string | null;
   phase: string;
@@ -216,6 +283,8 @@ export interface SceneFrameTiming {
 
 export interface SceneContext {
   game: Game;
+  local: LocalWorld;
+  received: ReceivedWorld;
   renderer: WebGLRenderer;
   ui: UiFlow;
   audio: AudioEngine;
